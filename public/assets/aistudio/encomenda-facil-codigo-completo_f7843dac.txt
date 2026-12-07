@@ -1,0 +1,408 @@
+ENCOMENDA FÁCIL — CÓDIGO-FONTE COMPLETO
+Este arquivo reúne o conteúdo do projeto original, preservando os caminhos dos arquivos.
+INSTRUÇÕES PARA O GOOGLE AI STUDIO:
+Analise todo o código abaixo. Recrie os arquivos nos caminhos indicados, mantendo a estrutura do projeto Next.js, TypeScript, React e Tailwind. Não substitua nem redesenhe a identidade visual. Preserve as oito páginas, a paleta marrom/creme/caramelo/dourado e a estrutura do Dashboard. Primeiro confirme quais arquivos foram recriados e aponte eventuais erros; depois podemos melhorar as funcionalidades gradualmente.
+
+========================================================================================
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/README.md
+########################################################################################
+
+# Encomenda Fácil
+
+Projeto inicial navegável para gestão de pequenos negócios de confeitaria e encomendas.
+
+## Rodar localmente
+1. Instale Node.js 20 ou superior.
+2. Extraia o ZIP e abra a pasta no VS Code.
+3. No terminal, execute `npm install`.
+4. Execute `npm run dev`.
+5. Abra http://localhost:3000.
+
+## O que está incluído
+- Dashboard com indicadores, gráfico e próximos pedidos.
+- Pedidos com busca, filtro por data e exportação CSV.
+- Entregas com agenda e status.
+- Produção com etapas de preparo.
+- Produtos e estoque com alertas de baixo estoque.
+- Clientes em cartões.
+- Relatórios com gráficos.
+- Configurações básicas da confeitaria.
+
+## Observações
+Esta versão usa dados demonstrativos no navegador e não possui autenticação nem persistência em banco ainda.
+O projeto já contém `.env.example` como ponto de partida para futura integração com Supabase. Antes de publicar para clientes reais, conectar banco, autenticação, regras de acesso por estabelecimento e validações no servidor.
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/postcss.config.mjs
+########################################################################################
+
+export default { plugins: { tailwindcss: {}, autoprefixer: {} } };
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/.env.example
+########################################################################################
+
+# Futuramente, ao conectar o Supabase:
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/tailwind.config.ts
+########################################################################################
+
+import type { Config } from "tailwindcss";
+const config: Config = {
+  content: ["./src/**/*.{js,ts,jsx,tsx,mdx}"],
+  theme: { extend: { colors: {
+    coffee: "#4A3027", cocoa: "#6D4939", caramel: "#B78355",
+    cream: "#F7F1E8", paper: "#FFFCF7", ink: "#33251F",
+    muted: "#8B7A6D", line: "#E9DED1", sage: "#789477",
+    rose: "#B96B5F", gold: "#C69A5B"
+  }, boxShadow: { soft: "0 8px 30px rgba(75,48,35,.07)" } } },
+  plugins: []
+};
+export default config;
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/tsconfig.json
+########################################################################################
+
+{
+  "compilerOptions": {
+    "target": "es5",
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ]
+    }
+  },
+  "include": [
+    "next-env.d.ts",
+    "**/*.ts",
+    "**/*.tsx",
+    ".next/types/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/next.config.mjs
+########################################################################################
+
+const nextConfig = {};
+export default nextConfig;
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/package.json
+########################################################################################
+
+{
+  "name": "encomenda-facil",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "next": "14.2.21",
+    "react": "^18",
+    "react-dom": "^18",
+    "recharts": "^2.15.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5"
+  }
+}
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/src/lib/data.ts
+########################################################################################
+
+export type Order = {
+  id: string; customer: string; item: string; date: string; time: string;
+  amount: number; status: "Confirmado" | "Em produção" | "Pronto" | "Entregue";
+};
+export const initialOrders: Order[] = [
+  { id: "EF-1048", customer: "Mariana Costa", item: "Bolo Red Velvet • 2 kg", date: "2026-11-29", time: "10:00", amount: 185, status: "Confirmado" },
+  { id: "EF-1047", customer: "Ana Clara", item: "Kit festa • 30 pessoas", date: "2026-11-29", time: "14:30", amount: 320, status: "Em produção" },
+  { id: "EF-1046", customer: "Rafael Mendes", item: "Torta de limão", date: "2026-11-30", time: "11:00", amount: 95, status: "Pronto" },
+  { id: "EF-1045", customer: "Beatriz Lima", item: "Caixa de brownies", date: "2026-12-01", time: "16:00", amount: 78, status: "Entregue" },
+  { id: "EF-1044", customer: "Camila Souza", item: "Bolo de chocolate • 1,5 kg", date: "2026-12-02", time: "09:30", amount: 145, status: "Confirmado" }
+];
+export const products = [
+  { name: "Bolo de chocolate", category: "Bolos", stock: 8, unit: "un.", cost: 42, price: 95, level: "ok" },
+  { name: "Brownie tradicional", category: "Doces", stock: 5, unit: "un.", cost: 4.5, price: 9, level: "low" },
+  { name: "Morangos", category: "Insumos", stock: 1.2, unit: "kg", cost: 18, price: 0, level: "critical" },
+  { name: "Embalagem kraft M", category: "Embalagens", stock: 24, unit: "un.", cost: 1.8, price: 0, level: "ok" },
+  { name: "Leite condensado", category: "Insumos", stock: 3, unit: "un.", cost: 6.9, price: 0, level: "low" },
+  { name: "Bolo Red Velvet", category: "Bolos", stock: 4, unit: "un.", cost: 48, price: 185, level: "ok" }
+];
+export const customers = [
+  { name: "Mariana Costa", initials: "MC", orders: 8, spent: 1240, phone: "(11) 98888-1234", since: "Cliente desde ago/2026" },
+  { name: "Ana Clara", initials: "AC", orders: 5, spent: 890, phone: "(11) 97777-4321", since: "Cliente desde set/2026" },
+  { name: "Rafael Mendes", initials: "RM", orders: 4, spent: 520, phone: "(11) 96666-2323", since: "Cliente desde out/2026" },
+  { name: "Beatriz Lima", initials: "BL", orders: 11, spent: 1675, phone: "(11) 95555-7878", since: "Cliente desde jun/2026" }
+];
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/src/components/placeholder.txt
+########################################################################################
+
+Componentes organizados em EncomendaApp.tsx para facilitar a primeira execução. Podem ser separados em módulos conforme a evolução do projeto.
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/src/components/EncomendaApp.tsx
+########################################################################################
+
+'use client';
+
+import { useMemo, useState } from "react";
+import {
+  LayoutDashboard, ClipboardList, Truck, ChefHat, Package, Users, ChartNoAxesCombined,
+  Settings, Search, Bell, Plus, Download, ChevronDown, CalendarDays, Clock3,
+  TrendingUp, ArrowUpRight, MoreHorizontal, Menu, X, CakeSlice, AlertTriangle,
+  CheckCircle2, CircleDollarSign, ShoppingBag, CalendarCheck, Filter, Pencil,
+  Phone, Mail, Store, UserRound, Save, PackageCheck, ClipboardCheck, Sparkles
+} from "lucide-react";
+import {
+  ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid,
+  BarChart, Bar, PieChart, Pie, Cell
+} from "recharts";
+import { initialOrders, products, customers, type Order } from "@/lib/data";
+
+type Page = "Dashboard" | "Pedidos" | "Entregas" | "Produção" | "Produtos e estoque" | "Clientes" | "Relatórios" | "Configurações";
+
+const nav: { name: Page; icon: any }[] = [
+  { name: "Dashboard", icon: LayoutDashboard }, { name: "Pedidos", icon: ClipboardList },
+  { name: "Entregas", icon: Truck }, { name: "Produção", icon: ChefHat },
+  { name: "Produtos e estoque", icon: Package }, { name: "Clientes", icon: Users },
+  { name: "Relatórios", icon: ChartNoAxesCombined }, { name: "Configurações", icon: Settings }
+];
+const sales = [
+  { day: "Seg", value: 420 }, { day: "Ter", value: 610 }, { day: "Qua", value: 520 },
+  { day: "Qui", value: 780 }, { day: "Sex", value: 690 }, { day: "Sáb", value: 980 }, { day: "Dom", value: 740 }
+];
+const money = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const dateBR = (s: string) => new Date(s + "T12:00:00").toLocaleDateString("pt-BR");
+
+function Status({ value }: { value: string }) {
+  const cls = value === "Entregue" || value === "Pronto" ? "green" : value === "Em produção" ? "amber" : "brown";
+  return <span className={`status ${cls}`}>{value}</span>;
+}
+function SectionTitle({ title, subtitle, action }: { title: string; subtitle: string; action?: React.ReactNode }) {
+  return <div className="section-title"><div><h1>{title}</h1><p>{subtitle}</p></div>{action}</div>;
+}
+function Metric({ label, value, note, icon: Icon, tone = "brown" }: any) {
+  return <div className="metric card"><div className="metric-top"><span>{label}</span><span className={`metric-icon ${tone}`}><Icon size={18}/></span></div><strong>{value}</strong><small><TrendingUp size={13}/> {note}</small></div>;
+}
+
+export default function EncomendaApp() {
+  const [page, setPage] = useState<Page>("Dashboard");
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [orders, setOrders] = useState<Order[]>(initialOrders);
+  const [search, setSearch] = useState("");
+  const [dateFilter, setDateFilter] = useState("");
+  const [toast, setToast] = useState("");
+  const [shopName, setShopName] = useState("Doce Encanto");
+  const [whatsapp, setWhatsapp] = useState("(11) 99999-0000");
+  const [email, setEmail] = useState("contato@doceencanto.com");
+  const [newOrderOpen, setNewOrderOpen] = useState(false);
+  const [newCustomer, setNewCustomer] = useState("");
+  const [newItem, setNewItem] = useState("");
+  const [newDate, setNewDate] = useState("2026-12-03");
+  const [newAmount, setNewAmount] = useState("120");
+
+  const filteredOrders = useMemo(() => orders.filter(o =>
+    `${o.id} ${o.customer} ${o.item}`.toLowerCase().includes(search.toLowerCase()) &&
+    (!dateFilter || o.date === dateFilter)
+  ), [orders, search, dateFilter]);
+
+  const notify = (message: string) => { setToast(message); window.setTimeout(() => setToast(""), 2600); };
+  const exportCSV = () => {
+    const rows = [["Código","Cliente","Produto","Data","Horário","Valor","Status"], ...filteredOrders.map(o => [o.id,o.customer,o.item,o.date,o.time,String(o.amount),o.status])];
+    const csv = rows.map(r => r.map(v => `"${String(v).replaceAll('"','""')}"`).join(";")).join("\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob); const a = document.createElement("a");
+    a.href = url; a.download = "pedidos-encomenda-facil.csv"; a.click(); URL.revokeObjectURL(url);
+  };
+  const addOrder = () => {
+    if (!newCustomer.trim() || !newItem.trim() || !newDate) { notify("Preencha cliente, produto e data."); return; }
+    setOrders([{ id: `EF-${1050 + orders.length}`, customer: newCustomer, item: newItem, date: newDate, time: "10:00", amount: Number(newAmount) || 0, status: "Confirmado" }, ...orders]);
+    setNewOrderOpen(false); setNewCustomer(""); setNewItem(""); notify("Pedido adicionado com sucesso.");
+  };
+
+  const actionButton = (label: string, onClick: () => void, icon = Plus) => {
+    const Icon = icon; return <button className="primary-btn" onClick={onClick}><Icon size={16}/>{label}</button>;
+  };
+
+  const renderDashboard = () => <><SectionTitle title="Bom dia! ☀️" subtitle="Aqui está o resumo do seu negócio hoje." action={actionButton("Novo pedido", () => setNewOrderOpen(true))}/>
+    <div className="metrics-grid">
+      <Metric label="Vendas do mês" value="R$ 8.450,00" note="+12,8% em relação ao mês passado" icon={CircleDollarSign}/>
+      <Metric label="Pedidos recebidos" value="48" note="+8 novos nesta semana" icon={ShoppingBag} tone="gold"/>
+      <Metric label="Em produção" value="12" note="4 precisam de atenção hoje" icon={ChefHat} tone="sage"/>
+      <Metric label="Entregas próximas" value="6" note="Próxima entrega às 10h" icon={Truck} tone="rose"/>
+    </div>
+    <div className="dashboard-grid">
+      <div className="card chart-card"><div className="card-heading"><div><h3>Visão geral de vendas</h3><p>Acompanhe o desempenho da semana</p></div><button className="select-btn">Esta semana <ChevronDown size={14}/></button></div>
+        <div className="chart-total"><strong>R$ 4.740,00</strong><span><TrendingUp size={14}/> 8,4%</span></div>
+        <div className="chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={sales}><defs><linearGradient id="salesFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#B78355" stopOpacity={.25}/><stop offset="100%" stopColor="#B78355" stopOpacity={0}/></linearGradient></defs><CartesianGrid stroke="#F0E8DF" vertical={false}/><XAxis dataKey="day" axisLine={false} tickLine={false} tick={{fill:"#9B8B7D",fontSize:12}}/><YAxis hide/><Tooltip formatter={(v:any)=>money(Number(v))}/><Area type="monotone" dataKey="value" stroke="#A9774E" strokeWidth={3} fill="url(#salesFill)"/></AreaChart></ResponsiveContainer></div>
+      </div>
+      <div className="card today-card"><div className="card-heading"><div><h3>Resumo de hoje</h3><p>28 de novembro de 2026</p></div><CalendarDays size={19} color="#A9774E"/></div>
+        <div className="today-number"><strong>08</strong><span>pedidos no total</span></div><div className="summary-line"><span><i className="dot brown-dot"/>Confirmados</span><b>3</b></div><div className="summary-line"><span><i className="dot gold-dot"/>Em produção</span><b>4</b></div><div className="summary-line"><span><i className="dot green-dot"/>Prontos</span><b>1</b></div><div className="soft-note"><Sparkles size={15}/> Seu negócio está no ritmo. Continue assim!</div>
+      </div>
+    </div>
+    <div className="card table-card"><div className="card-heading"><div><h3>Pedidos recentes</h3><p>Os últimos pedidos recebidos</p></div><button className="text-btn" onClick={()=>setPage("Pedidos")}>Ver todos <ArrowUpRight size={15}/></button></div><OrdersTable orders={orders.slice(0,4)} compact/></div>
+    <div className="bottom-grid"><div className="promo-card"><div className="promo-spark">✦</div><div><span>UM TOQUE ESPECIAL</span><h3>Pequenos detalhes,<br/>grandes momentos.</h3><p>Organize sua rotina e tenha mais tempo para criar.</p></div><CakeSlice size={74} strokeWidth={1.1}/></div>
+      <div className="card attention-card"><div className="card-heading"><div><h3>Atenção ao estoque</h3><p>Itens que precisam de reposição</p></div><AlertTriangle size={18} color="#B78355"/></div>{products.filter(p=>p.level!=="ok").slice(0,3).map(p=><div className="stock-alert" key={p.name}><span>{p.name}</span><b>{p.stock} {p.unit}</b></div>)}<button className="text-btn" onClick={()=>setPage("Produtos e estoque")}>Ver estoque <ArrowUpRight size={14}/></button></div></div>
+  </>;
+
+  const renderOrders = () => <><SectionTitle title="Pedidos" subtitle="Acompanhe e organize todas as suas encomendas." action={actionButton("Novo pedido",()=>setNewOrderOpen(true))}/>
+    <div className="card filter-card"><div className="search-wrap"><Search size={17}/><input placeholder="Buscar por cliente, pedido ou produto..." value={search} onChange={e=>setSearch(e.target.value)}/></div><div className="filter-actions"><label className="date-input"><CalendarDays size={16}/><input type="date" value={dateFilter} onChange={e=>setDateFilter(e.target.value)}/></label><button className="outline-btn" onClick={exportCSV}><Download size={16}/> Exportar</button></div></div>
+    <div className="card table-card"><div className="card-heading"><div><h3>Todos os pedidos</h3><p>{filteredOrders.length} encomendas encontradas</p></div><button className="select-btn" onClick={()=>{setSearch("");setDateFilter("");}}><Filter size={14}/> Limpar filtros</button></div><OrdersTable orders={filteredOrders}/></div>
+  </>;
+
+  const renderDeliveries = () => <><SectionTitle title="Entregas" subtitle="Visualize o que precisa sair da cozinha e quando." action={actionButton("Adicionar entrega",()=>setPage("Pedidos"))}/>
+    <div className="delivery-layout"><div className="card"><div className="card-heading"><div><h3>Próximas entregas</h3><p>Agenda organizada por data</p></div><CalendarCheck size={19} color="#A9774E"/></div>{orders.filter(o=>o.status!=="Entregue").sort((a,b)=>a.date.localeCompare(b.date)).map(o=><div className="delivery-row" key={o.id}><div className="date-tile"><b>{new Date(o.date+"T12:00:00").getDate()}</b><small>{new Date(o.date+"T12:00:00").toLocaleDateString("pt-BR",{month:"short"})}</small></div><div className="delivery-info"><b>{o.customer}</b><span>{o.item}</span><small><Clock3 size={13}/> {o.time}</small></div><Status value={o.status}/></div>)}</div>
+      <div className="card delivery-side"><h3>Resumo das entregas</h3><div className="delivery-stat"><span>Hoje</span><b>2</b></div><div className="delivery-stat"><span>Próximos 7 dias</span><b>{orders.filter(o=>o.status!=="Entregue").length}</b></div><div className="delivery-stat"><span>Concluídas</span><b>{orders.filter(o=>o.status==="Entregue").length}</b></div><div className="soft-note"><Truck size={15}/> Confira endereço e horário antes de despachar.</div></div></div>
+  </>;
+
+  const renderProduction = () => {
+    const stages = [{name:"A preparar",items:orders.filter(o=>o.status==="Confirmado")},{name:"Em produção",items:orders.filter(o=>o.status==="Em produção")},{name:"Prontos",items:orders.filter(o=>o.status==="Pronto")}];
+    return <><SectionTitle title="Produção" subtitle="Organize as etapas de preparo sem perder nenhum prazo."/>
+      <div className="production-intro"><ChefHat size={21}/><span>Fluxo de produção</span><small>Atualize o status conforme cada encomenda avança.</small></div>
+      <div className="kanban">{stages.map((stage,i)=><div className="kanban-col" key={stage.name}><div className="kanban-head"><b>{stage.name}</b><span>{stage.items.length}</span></div>{stage.items.map(o=><div className="production-card card" key={o.id}><div className="production-card-top"><span>{o.id}</span><MoreHorizontal size={17}/></div><h3>{o.item}</h3><p>{o.customer}</p><div className="production-meta"><span><CalendarDays size={13}/>{dateBR(o.date)}</span><span><Clock3 size={13}/>{o.time}</span></div><button className="advance-btn" onClick={()=>{const next = o.status==="Confirmado"?"Em produção":o.status==="Em produção"?"Pronto":"Entregue";setOrders(prev=>prev.map(x=>x.id===o.id?{...x,status:next as Order["status"]}:x));notify(`Pedido atualizado: ${next}.`);}}>{i===0?"Iniciar preparo":i===1?"Marcar como pronto":"Concluir pedido"} <ArrowUpRight size={14}/></button></div>)}</div>)}</div>
+    </>;
+  };
+
+  const renderInventory = () => <><SectionTitle title="Produtos e estoque" subtitle="Controle seus produtos, insumos e materiais." action={actionButton("Adicionar produto",()=>notify("Cadastro de produtos será habilitado na próxima etapa."))}/>
+    <div className="inventory-summary"><div className="card"><span>Itens cadastrados</span><b>24</b></div><div className="card"><span>Estoque baixo</span><b className="warn-text">3</b></div><div className="card"><span>Valor em estoque</span><b>R$ 2.480</b></div></div>
+    <div className="inventory-grid">{products.map(p=><div className="card product-card" key={p.name}><div className="product-top"><span className="product-icon"><Package size={20}/></span><button className="icon-btn" onClick={()=>notify("Edição de produto em breve.")}><MoreHorizontal size={18}/></button></div><small>{p.category}</small><h3>{p.name}</h3><div className="stock-quantity"><b>{p.stock}</b><span>{p.unit} disponíveis</span></div><div className="stock-bar"><i className={p.level} style={{width:`${Math.min(100,p.stock/30*100+12)}%`}}/></div><div className="product-footer"><span>{p.level==="critical"?"Estoque crítico":p.level==="low"?"Estoque baixo":"Estoque saudável"}</span><b>{money(p.cost)} <small>/ custo</small></b></div></div>)}</div>
+  </>;
+
+  const renderCustomers = () => <><SectionTitle title="Clientes" subtitle="Seus clientes e o histórico de relacionamento." action={actionButton("Adicionar cliente",()=>notify("Cadastro de clientes será habilitado na próxima etapa."))}/>
+    <div className="card filter-card"><div className="search-wrap"><Search size={17}/><input placeholder="Buscar cliente..." value={search} onChange={e=>setSearch(e.target.value)}/></div><span className="muted-label">{customers.length} clientes cadastrados</span></div>
+    <div className="customers-grid">{customers.filter(c=>c.name.toLowerCase().includes(search.toLowerCase())).map(c=><div className="card customer-card" key={c.name}><div className="customer-head"><div className="avatar">{c.initials}</div><button className="icon-btn" onClick={()=>notify("Opções de cliente em breve.")}><MoreHorizontal size={18}/></button></div><h3>{c.name}</h3><small>{c.since}</small><div className="customer-stats"><div><b>{c.orders}</b><span>Pedidos</span></div><div><b>{money(c.spent)}</b><span>Total comprado</span></div></div><div className="customer-contact"><Phone size={14}/>{c.phone}</div></div>)}</div>
+  </>;
+
+  const renderReports = () => <><SectionTitle title="Relatórios" subtitle="Entenda os resultados e acompanhe o crescimento do negócio." action={<button className="outline-btn" onClick={()=>notify("Relatório demonstrativo selecionado.")}><CalendarDays size={15}/> Últimos 30 dias <ChevronDown size={14}/></button>}/>
+    <div className="metrics-grid three"><Metric label="Faturamento" value="R$ 8.450" note="+12,8% no período" icon={CircleDollarSign}/><Metric label="Pedidos concluídos" value="42" note="+6,2% no período" icon={PackageCheck} tone="sage"/><Metric label="Ticket médio" value="R$ 176" note="+4,1% no período" icon={TrendingUp} tone="gold"/></div>
+    <div className="reports-grid"><div className="card chart-card"><div className="card-heading"><div><h3>Faturamento por dia</h3><p>Valores demonstrativos da semana</p></div></div><div className="chart tall"><ResponsiveContainer width="100%" height="100%"><BarChart data={sales}><CartesianGrid stroke="#F0E8DF" vertical={false}/><XAxis dataKey="day" axisLine={false} tickLine={false} tick={{fill:"#9B8B7D",fontSize:12}}/><YAxis hide/><Tooltip formatter={(v:any)=>money(Number(v))}/><Bar dataKey="value" fill="#A9774E" radius={[6,6,0,0]}/></BarChart></ResponsiveContainer></div></div>
+      <div className="card chart-card"><div className="card-heading"><div><h3>Pedidos por status</h3><p>Distribuição atual</p></div></div><div className="chart pie-chart"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={[{name:"Confirmados",value:3},{name:"Em produção",value:4},{name:"Prontos",value:1},{name:"Entregues",value:2}]} dataKey="value" nameKey="name" innerRadius={55} outerRadius={85} paddingAngle={4}>{["#A9774E","#D7B17D","#789477","#C9BBAE"].map((c,i)=><Cell key={i} fill={c}/>)}</Pie><Tooltip/></PieChart></ResponsiveContainer></div><div className="legend"><span>● Confirmados</span><span>● Em produção</span><span>● Prontos</span><span>● Entregues</span></div></div></div>
+  </>;
+
+  const renderSettings = () => <><SectionTitle title="Configurações" subtitle="Gerencie as informações principais da sua confeitaria."/>
+    <div className="settings-layout"><div className="card settings-card"><div className="settings-heading"><span className="settings-icon"><Store size={19}/></span><div><h3>Dados do estabelecimento</h3><p>Informações que aparecem para seus clientes.</p></div></div><label>Nome da confeitaria<input value={shopName} onChange={e=>setShopName(e.target.value)}/></label><label>WhatsApp para contato<input value={whatsapp} onChange={e=>setWhatsapp(e.target.value)}/></label><label>E-mail de contato<input value={email} onChange={e=>setEmail(e.target.value)}/></label><button className="primary-btn" onClick={()=>notify("Configurações salvas nesta sessão.")}><Save size={16}/> Salvar alterações</button></div>
+      <div className="card settings-card"><div className="settings-heading"><span className="settings-icon"><UserRound size={19}/></span><div><h3>Conta e acesso</h3><p>Área reservada para dados do usuário.</p></div></div><div className="account-row"><div className="avatar">DE</div><div><b>Administrador</b><small>Conta demonstrativa</small></div><Status value="Ativo"/></div><div className="soft-note"><Settings size={15}/> Login, permissões e segurança serão conectados na etapa de autenticação.</div></div></div>
+  </>;
+
+  const pageContent: Record<Page, () => React.ReactNode> = {
+    "Dashboard":renderDashboard, "Pedidos":renderOrders, "Entregas":renderDeliveries,
+    "Produção":renderProduction, "Produtos e estoque":renderInventory, "Clientes":renderCustomers,
+    "Relatórios":renderReports, "Configurações":renderSettings
+  };
+
+  return <div className="app-shell">
+    <aside className={`sidebar ${mobileOpen?"open":""}`}><div className="brand"><span className="brand-mark"><CakeSlice size={23}/></span><div><b>encomenda<span>fácil</span></b><small>GESTÃO PARA CONFEITARIAS</small></div><button className="mobile-close" onClick={()=>setMobileOpen(false)}><X size={18}/></button></div>
+      <div className="nav-caption">MENU PRINCIPAL</div><nav>{nav.map(({name,icon:Icon})=><button key={name} className={`nav-item ${page===name?"active":""}`} onClick={()=>{setPage(name);setMobileOpen(false);setSearch("");}}><Icon size={18}/><span>{name}</span>{name==="Pedidos"&&<i className="nav-count">5</i>}</button>)}</nav>
+      <div className="sidebar-bottom"><div className="help-card"><div className="help-icon"><Sparkles size={17}/></div><b>Um negócio mais leve</b><p>Mais organização para sobrar tempo para criar.</p></div><div className="profile"><div className="avatar small">DE</div><div><b>{shopName}</b><small>Plano demonstrativo</small></div><MoreHorizontal size={18}/></div></div>
+    </aside>
+    {mobileOpen&&<div className="scrim" onClick={()=>setMobileOpen(false)}/>}
+    <main className="main-area"><header className="topbar"><button className="mobile-menu" onClick={()=>setMobileOpen(true)}><Menu size={21}/></button><div className="breadcrumb">Páginas <span>/</span> <b>{page}</b></div><div className="top-actions"><span className="today-label"><CalendarDays size={15}/> Sábado, 28 de novembro</span><button className="notification" onClick={()=>notify("Você está em dia com suas notificações.")}><Bell size={18}/><i/></button><div className="top-avatar">DE</div></div></header>
+      <div className="content">{pageContent[page]()}</div><footer>© 2026 Encomenda Fácil <span>Feito para facilitar sua rotina ♡</span></footer></main>
+    {toast&&<div className="toast"><CheckCircle2 size={17}/>{toast}</div>}
+    {newOrderOpen&&<div className="modal-backdrop" onClick={()=>setNewOrderOpen(false)}><div className="modal card" onClick={e=>e.stopPropagation()}><div className="modal-head"><div><h2>Novo pedido</h2><p>Adicione uma nova encomenda.</p></div><button className="icon-btn" onClick={()=>setNewOrderOpen(false)}><X size={19}/></button></div><label>Nome do cliente<input value={newCustomer} onChange={e=>setNewCustomer(e.target.value)} placeholder="Ex.: Maria Oliveira"/></label><label>Produto / encomenda<input value={newItem} onChange={e=>setNewItem(e.target.value)} placeholder="Ex.: Bolo de aniversário"/></label><div className="form-row"><label>Data de entrega<input type="date" value={newDate} onChange={e=>setNewDate(e.target.value)}/></label><label>Valor (R$)<input type="number" min="0" value={newAmount} onChange={e=>setNewAmount(e.target.value)}/></label></div><div className="modal-actions"><button className="outline-btn" onClick={()=>setNewOrderOpen(false)}>Cancelar</button><button className="primary-btn" onClick={addOrder}><Plus size={16}/> Criar pedido</button></div></div></div>}
+  </div>;
+}
+
+function OrdersTable({ orders, compact=false }: { orders: Order[]; compact?: boolean }) {
+  return <div className="table-scroll"><table><thead><tr><th>CÓDIGO</th><th>CLIENTE</th><th>ENCOMENDA</th><th>ENTREGA</th><th>VALOR</th><th>STATUS</th></tr></thead><tbody>{orders.map(o=><tr key={o.id}><td className="order-id">{o.id}</td><td><b>{o.customer}</b></td><td>{o.item}</td><td><span className="date-cell">{dateBR(o.date)} <small>{o.time}</small></span></td><td className="amount">{money(o.amount)}</td><td><Status value={o.status}/></td></tr>)}{orders.length===0&&<tr><td colSpan={6} className="empty">Nenhum pedido encontrado.</td></tr>}</tbody></table></div>;
+}
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/src/app/globals.css
+########################################################################################
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #F7F1E8; color: #33251F; font-family: Arial, Helvetica, sans-serif; }
+button, input, select { font: inherit; }
+
+.app-shell{min-height:100vh;display:flex;background:#F7F1E8}.sidebar{width:248px;background:#FFFCF7;border-right:1px solid #E9DED1;display:flex;flex-direction:column;padding:26px 16px 18px;position:fixed;inset:0 auto 0 0;z-index:20}.brand{display:flex;align-items:center;gap:11px;padding:0 9px 34px}.brand-mark{width:42px;height:42px;border-radius:14px;background:#4A3027;color:#F6E8D5;display:grid;place-items:center}.brand b{font-family:Georgia,serif;font-size:21px;letter-spacing:-.8px;color:#4A3027}.brand b span{color:#B78355}.brand small{display:block;font-size:8px;letter-spacing:1.15px;color:#9B897B;margin-top:3px}.nav-caption{font-size:9px;letter-spacing:1.4px;color:#A99A8D;font-weight:700;padding:0 12px 12px}nav{display:grid;gap:5px}.nav-item{border:0;background:transparent;color:#827366;display:flex;align-items:center;gap:12px;padding:12px 13px;border-radius:10px;text-align:left;font-size:13px;cursor:pointer;transition:.2s}.nav-item:hover{background:#F7F1E8;color:#4A3027}.nav-item.active{background:#4A3027;color:#FFF9F0;box-shadow:0 5px 15px #4a302722}.nav-count{font-style:normal;margin-left:auto;background:#B78355;color:white;border-radius:20px;padding:2px 7px;font-size:10px}.sidebar-bottom{margin-top:auto}.help-card{background:#F5EDE2;border-radius:13px;padding:15px;margin:0 2px 18px}.help-icon{color:#A9774E;margin-bottom:8px}.help-card b{font-family:Georgia,serif;font-size:15px;color:#4A3027}.help-card p{font-size:11px;line-height:1.5;color:#8B7A6D;margin:6px 0 0}.profile{border-top:1px solid #E9DED1;padding:16px 5px 0;display:flex;align-items:center;gap:9px}.profile b{display:block;font-size:12px}.profile small{display:block;color:#A09184;font-size:10px;margin-top:3px}.profile>svg{margin-left:auto;color:#9C8C7E}.avatar{width:42px;height:42px;border-radius:50%;background:#E9D8C4;color:#6D4939;display:grid;place-items:center;font-family:Georgia,serif;font-weight:bold}.avatar.small{width:34px;height:34px;font-size:11px}.main-area{margin-left:248px;min-height:100vh;width:calc(100% - 248px);display:flex;flex-direction:column}.topbar{height:72px;background:#FFFCF7;border-bottom:1px solid #E9DED1;display:flex;align-items:center;justify-content:space-between;padding:0 38px}.breadcrumb{font-size:12px;color:#A09184}.breadcrumb span{padding:0 10px;color:#D0C4B7}.breadcrumb b{color:#4A3027;font-weight:600}.top-actions{display:flex;align-items:center;gap:21px}.today-label{font-size:11px;color:#8B7A6D;display:flex;align-items:center;gap:7px}.notification,.icon-btn{border:0;background:transparent;color:#8B7A6D;cursor:pointer;position:relative;padding:5px}.notification i{position:absolute;width:6px;height:6px;background:#B96B5F;border-radius:50%;right:4px;top:4px}.top-avatar{width:31px;height:31px;border-radius:50%;background:#4A3027;color:#FFF8EF;display:grid;place-items:center;font-size:10px;font-weight:bold}.content{width:min(1320px,100%);margin:0 auto;padding:34px 38px 48px;flex:1}.section-title{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:25px}.section-title h1{font-family:Georgia,serif;font-size:29px;font-weight:500;color:#4A3027;margin:0 0 7px;letter-spacing:-.5px}.section-title p{margin:0;color:#9B8B7D;font-size:12px}.primary-btn,.outline-btn,.select-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:9px;padding:10px 15px;font-size:12px;font-weight:600;cursor:pointer;transition:.2s}.primary-btn{background:#4A3027;color:#FFF9F0;border:1px solid #4A3027;box-shadow:0 5px 13px #4a30271c}.primary-btn:hover{background:#684637}.outline-btn,.select-btn{background:#FFFCF7;border:1px solid #E5D9CC;color:#6D5B4D}.select-btn{padding:8px 11px;font-size:11px}.card{background:#FFFCF7;border:1px solid #EDE3D8;border-radius:14px;box-shadow:0 7px 25px rgba(75,48,35,.035)}.metrics-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px;margin-bottom:17px}.metrics-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}.metric{padding:17px 18px}.metric-top{display:flex;justify-content:space-between;align-items:center;color:#978779;font-size:11px}.metric-icon{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:#F2E7DB;color:#916344}.metric-icon.gold{background:#F6EEDC;color:#B18B4F}.metric-icon.sage{background:#EAF0E7;color:#789477}.metric-icon.rose{background:#F6E9E5;color:#B96B5F}.metric>strong{display:block;font-family:Georgia,serif;font-size:25px;color:#4A3027;margin:10px 0 6px;font-weight:500}.metric>small{display:flex;align-items:center;gap:4px;color:#789477;font-size:9px}.dashboard-grid{display:grid;grid-template-columns:1.7fr 1fr;gap:16px;margin-bottom:17px}.chart-card,.today-card,.table-card,.attention-card{padding:19px}.card-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.card-heading h3,.delivery-side h3{font-family:Georgia,serif;font-weight:500;font-size:16px;color:#4A3027;margin:0 0 5px}.card-heading p{font-size:10px;color:#A09184;margin:0}.chart-total{display:flex;align-items:center;gap:10px;margin-top:16px}.chart-total strong{font-family:Georgia,serif;font-size:22px;font-weight:500;color:#4A3027}.chart-total span{font-size:10px;color:#789477;display:flex;gap:3px;align-items:center}.chart{height:190px;margin-top:8px}.chart.tall{height:255px;margin-top:22px}.today-number{display:flex;align-items:baseline;gap:9px;margin:22px 0 17px}.today-number strong{font-family:Georgia,serif;font-size:38px;color:#4A3027;font-weight:500}.today-number span{font-size:11px;color:#9B8B7D}.summary-line{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-top:1px solid #F0E8DF;font-size:11px;color:#837467}.summary-line span{display:flex;align-items:center;gap:8px}.summary-line b{color:#4A3027}.dot{width:7px;height:7px;border-radius:50%}.brown-dot{background:#A9774E}.gold-dot{background:#D7B17D}.green-dot{background:#789477}.soft-note{display:flex;align-items:center;gap:8px;background:#F7F1E8;color:#90714F;border-radius:9px;padding:10px;font-size:10px;line-height:1.45;margin-top:15px}.table-card{margin-bottom:17px}.table-card>.card-heading{margin-bottom:16px}.text-btn{border:0;background:transparent;color:#A9774E;font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;padding:5px}.table-scroll{width:100%;overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th{font-size:9px;letter-spacing:.8px;color:#A8998B;font-weight:600;padding:11px 10px;border-bottom:1px solid #EDE3D8}td{font-size:11px;color:#827467;padding:14px 10px;border-bottom:1px solid #F2ECE5}tbody tr:last-child td{border-bottom:0}td b{color:#4A3027;font-size:11px}.order-id{color:#A9774E;font-weight:700;font-size:10px}.date-cell{display:flex;flex-direction:column;gap:3px}.date-cell small{font-size:9px;color:#A8998B}.amount{font-weight:700;color:#5A4032}.status{display:inline-flex;padding:5px 8px;border-radius:20px;font-size:9px;font-weight:600}.status.brown{background:#F2E7DB;color:#936947}.status.amber{background:#F8F0DF;color:#A47C38}.status.green{background:#EAF0E7;color:#6E8B6A}.bottom-grid{display:grid;grid-template-columns:1.1fr 1fr;gap:16px}.promo-card{background:#4A3027;border-radius:14px;padding:21px 24px;color:#F9F0E5;display:flex;align-items:center;justify-content:space-between;overflow:hidden;position:relative}.promo-card>div:nth-child(2){position:relative;z-index:1}.promo-card span{font-size:8px;letter-spacing:1.5px;color:#D9B98D}.promo-card h3{font-family:Georgia,serif;font-size:21px;line-height:1.18;font-weight:400;margin:8px 0}.promo-card p{font-size:10px;color:#D9C9B9;margin:0}.promo-card>svg{color:#C69A5B;opacity:.85;flex-shrink:0}.promo-spark{position:absolute;right:100px;top:10px;color:#C69A5B;font-size:32px;opacity:.5}.attention-card .card-heading{margin-bottom:9px}.stock-alert{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #F1EAE2;font-size:10px;color:#847467}.stock-alert b{color:#A9774E}.attention-card>.text-btn{margin-top:7px}.filter-card{padding:13px 15px;display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:17px}.search-wrap{display:flex;align-items:center;gap:9px;color:#A8998B;flex:1;min-width:160px}.search-wrap input{border:0;outline:0;background:transparent;width:100%;font-size:11px;color:#4A3027}.search-wrap input::placeholder{color:#B4A69A}.filter-actions{display:flex;align-items:center;gap:9px}.date-input{display:flex;align-items:center;gap:7px;border:1px solid #E9DED1;border-radius:8px;padding:8px 10px;color:#A18D7B}.date-input input{border:0;background:transparent;color:#7D6A5B;font-size:10px;outline:0;max-width:120px}.empty{text-align:center;padding:35px;color:#A09184}.delivery-layout{display:grid;grid-template-columns:1.7fr 1fr;gap:17px}.delivery-layout>.card{padding:20px}.delivery-layout .card-heading{margin-bottom:10px}.delivery-row{display:flex;align-items:center;gap:13px;padding:14px 0;border-bottom:1px solid #F0E8DF}.delivery-row:last-child{border-bottom:0}.date-tile{width:43px;height:48px;background:#F5EBDD;border-radius:9px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#916344}.date-tile b{font-family:Georgia,serif;font-size:19px;font-weight:500}.date-tile small{font-size:9px;text-transform:uppercase}.delivery-info{display:flex;flex-direction:column;gap:4px;flex:1}.delivery-info b{font-size:11px;color:#4A3027}.delivery-info>span{font-size:10px;color:#8D7D70}.delivery-info small{display:flex;align-items:center;gap:4px;color:#A8998B;font-size:9px}.delivery-stat{display:flex;justify-content:space-between;padding:15px 0;border-bottom:1px solid #F0E8DF;color:#8B7A6D;font-size:11px}.delivery-stat b{font-family:Georgia,serif;font-size:19px;color:#4A3027;font-weight:500}.production-intro{display:flex;align-items:center;gap:9px;color:#8E6849;font-size:12px;margin:0 0 17px}.production-intro small{color:#A09184;font-size:10px;margin-left:4px}.kanban{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.kanban-col{background:#F1E9DF;border-radius:13px;padding:12px;min-height:250px}.kanban-head{display:flex;justify-content:space-between;align-items:center;padding:4px 3px 12px;color:#6D594A;font-size:11px}.kanban-head span{background:#E4D7C8;border-radius:20px;padding:3px 8px}.production-card{padding:14px;margin-bottom:10px}.production-card-top{display:flex;justify-content:space-between;color:#A9774E;font-size:9px}.production-card h3{font-family:Georgia,serif;font-size:14px;font-weight:500;color:#4A3027;margin:10px 0 4px}.production-card p{font-size:10px;color:#918174;margin:0}.production-meta{display:flex;gap:11px;margin:13px 0;color:#9A897B;font-size:9px}.production-meta span{display:flex;align-items:center;gap:4px}.advance-btn{width:100%;border:1px solid #E9DED1;background:#FAF6F0;color:#8A6547;border-radius:7px;padding:8px;font-size:9px;display:flex;align-items:center;justify-content:center;gap:5px;cursor:pointer}.inventory-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:16px}.inventory-summary .card{padding:15px 18px;display:flex;justify-content:space-between;align-items:center}.inventory-summary span{font-size:11px;color:#968577}.inventory-summary b{font-family:Georgia,serif;font-size:22px;font-weight:500;color:#4A3027}.inventory-summary .warn-text{color:#B78355}.inventory-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.product-card{padding:17px}.product-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:13px}.product-icon{width:38px;height:38px;border-radius:11px;background:#F3E9DD;color:#9C714D;display:grid;place-items:center}.product-card>small{font-size:9px;color:#A8998B}.product-card h3{font-family:Georgia,serif;font-size:15px;font-weight:500;color:#4A3027;margin:5px 0 13px}.stock-quantity{display:flex;align-items:baseline;gap:7px}.stock-quantity b{font-family:Georgia,serif;font-size:25px;font-weight:500;color:#4A3027}.stock-quantity span{font-size:10px;color:#A09184}.stock-bar{height:5px;border-radius:9px;background:#F0E8DF;margin:9px 0 12px;overflow:hidden}.stock-bar i{display:block;height:100%;border-radius:9px;background:#789477}.stock-bar i.low{background:#D0A35D}.stock-bar i.critical{background:#B96B5F}.product-footer{display:flex;justify-content:space-between;gap:5px;font-size:9px;color:#9A897B}.product-footer b{color:#6D594A}.product-footer b small{font-size:8px;color:#A8998B;font-weight:400}.customers-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.customer-card{padding:18px}.customer-head{display:flex;align-items:center;justify-content:space-between}.customer-card h3{font-family:Georgia,serif;font-size:16px;font-weight:500;color:#4A3027;margin:12px 0 4px}.customer-card>small{font-size:9px;color:#A09184}.customer-stats{display:grid;grid-template-columns:1fr 1fr;margin:17px 0 13px;padding:13px 0;border-top:1px solid #F0E8DF;border-bottom:1px solid #F0E8DF}.customer-stats div{display:flex;flex-direction:column;gap:4px}.customer-stats div+div{border-left:1px solid #F0E8DF;padding-left:14px}.customer-stats b{font-family:Georgia,serif;font-size:16px;font-weight:500;color:#4A3027}.customer-stats span{font-size:9px;color:#A09184}.customer-contact{display:flex;align-items:center;gap:7px;font-size:10px;color:#927F70}.muted-label{font-size:10px;color:#A09184}.reports-grid{display:grid;grid-template-columns:1.4fr 1fr;gap:15px}.reports-grid .card{padding:19px}.pie-chart{height:190px}.legend{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:9px;color:#958578}.legend span:nth-child(1){color:#A9774E}.legend span:nth-child(2){color:#D0A35D}.legend span:nth-child(3){color:#789477}.legend span:nth-child(4){color:#C9BBAE}.settings-layout{display:grid;grid-template-columns:1.2fr 1fr;gap:16px;align-items:start}.settings-card{padding:21px}.settings-heading{display:flex;align-items:center;gap:11px;margin-bottom:20px}.settings-icon{width:39px;height:39px;border-radius:11px;background:#F3E9DD;color:#9C714D;display:grid;place-items:center}.settings-heading h3{font-family:Georgia,serif;font-size:16px;font-weight:500;color:#4A3027;margin:0 0 4px}.settings-heading p{font-size:10px;color:#A09184;margin:0}.settings-card label,.modal label{display:flex;flex-direction:column;gap:7px;color:#7F6D5F;font-size:10px;margin-bottom:15px}.settings-card input,.modal input{border:1px solid #E9DED1;background:#FFFCF7;border-radius:8px;padding:11px 12px;color:#4A3027;font-size:11px;outline:0}.settings-card input:focus,.modal input:focus{border-color:#B78355}.account-row{display:flex;align-items:center;gap:10px;padding:12px 0 18px;border-bottom:1px solid #F0E8DF}.account-row>div:nth-child(2){display:flex;flex-direction:column;gap:4px;flex:1}.account-row b{font-size:11px;color:#4A3027}.account-row small{font-size:9px;color:#A09184}footer{padding:17px 38px;border-top:1px solid #E9DED1;color:#A09184;font-size:9px;display:flex;justify-content:space-between}footer span{color:#B39B85}.toast{position:fixed;right:24px;bottom:24px;background:#4A3027;color:#FFF9F0;padding:13px 17px;border-radius:10px;box-shadow:0 10px 30px #3a241d35;display:flex;align-items:center;gap:9px;font-size:12px;z-index:60}.modal-backdrop{position:fixed;inset:0;background:#2C1D18A8;display:grid;place-items:center;padding:20px;z-index:70}.modal{width:min(500px,100%);padding:23px}.modal-head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px}.modal-head h2{font-family:Georgia,serif;font-weight:500;font-size:22px;color:#4A3027;margin:0 0 5px}.modal-head p{font-size:10px;color:#A09184;margin:0}.form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:10px}.mobile-menu,.mobile-close{display:none}.scrim{display:none}
+@media(max-width:1100px){.content{padding:28px 25px}.topbar{padding:0 25px}.metrics-grid{grid-template-columns:repeat(2,1fr)}.inventory-grid,.customers-grid{grid-template-columns:repeat(2,1fr)}.bottom-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:760px){.sidebar{transform:translateX(-100%);transition:transform .25s;width:270px}.sidebar.open{transform:translateX(0)}.mobile-close{display:block;margin-left:auto;border:0;background:transparent;color:#806C5D}.scrim{display:block;position:fixed;inset:0;background:#2C1D1866;z-index:15}.main-area{margin-left:0;width:100%}.topbar{height:62px;padding:0 16px}.mobile-menu{display:block;border:0;background:transparent;color:#6D4939;padding:4px}.breadcrumb{margin-right:auto;margin-left:10px}.today-label{display:none}.top-actions{gap:12px}.content{padding:25px 16px 35px}.section-title{align-items:flex-start}.section-title h1{font-size:25px}.section-title p{max-width:240px;line-height:1.5}.section-title .primary-btn{padding:9px 10px;font-size:10px;white-space:nowrap}.metrics-grid,.metrics-grid.three{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.metric{padding:14px}.metric>strong{font-size:22px}.metric>small{font-size:8px;line-height:1.35}.dashboard-grid,.delivery-layout,.reports-grid,.settings-layout{grid-template-columns:1fr}.bottom-grid{grid-template-columns:1fr}.chart{height:175px}.kanban{grid-template-columns:1fr}.kanban-col{min-height:0}.inventory-grid,.customers-grid{grid-template-columns:1fr 1fr;gap:10px}.product-card,.customer-card{padding:13px}.product-card h3{font-size:13px}.product-footer{flex-direction:column}.filter-card{align-items:stretch;flex-direction:column}.filter-actions{justify-content:space-between}.date-input{flex:1}.date-input input{max-width:none;width:100%}.inventory-summary{gap:8px}.inventory-summary .card{padding:12px;align-items:flex-start;flex-direction:column;gap:7px}.inventory-summary span{font-size:9px}.inventory-summary b{font-size:19px}.production-intro{align-items:flex-start;flex-wrap:wrap}.production-intro small{width:100%;margin-left:30px}footer{padding:15px 17px;gap:10px;flex-wrap:wrap}.table-card{padding:14px}.table-card>.card-heading{align-items:center}.today-card{padding:17px}}
+@media(max-width:390px){.inventory-grid,.customers-grid{grid-template-columns:1fr}.section-title{flex-direction:column}.section-title .primary-btn{align-self:flex-start}.metrics-grid{grid-template-columns:1fr 1fr}.form-row{grid-template-columns:1fr}}
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/src/app/layout.tsx
+########################################################################################
+
+import type { Metadata } from "next";
+import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "Encomenda Fácil",
+  description: "Gestão simples para sua confeitaria",
+};
+
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  return <html lang="pt-BR"><body>{children}</body></html>;
+}
+
+
+########################################################################################
+CAMINHO DO ARQUIVO: encomenda-facil/src/app/page.tsx
+########################################################################################
+
+import EncomendaApp from "@/components/EncomendaApp";
+export default function Home() { return <EncomendaApp />; }
