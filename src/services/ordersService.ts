@@ -170,7 +170,7 @@ export async function createOrder(
   const rawItems = payload.items ?? [];
   const hasItems = rawItems.length > 0;
 
-  // Pré-validação antes de criar o registro em `orders`, evitando pedidos órfãos para qualquer perfil (especialmente staff)
+  // Pré-validação antes de criar o registro em `orders`, evitando pedidos órfãos
   if (hasItems) {
     for (const item of rawItems) {
       const qty = Number(item.quantity);
@@ -229,7 +229,7 @@ export async function createOrder(
     delivery_date: payload.delivery_date,
     delivery_time: deliveryTime,
     amount: hasItems ? 0 : Math.max(0, Number(payload.amount) || 0),
-    total_cost: role === "staff" || hasItems ? 0 : Math.max(0, Number(payload.total_cost) || 0),
+    total_cost: hasItems ? 0 : Math.max(0, Number(payload.total_cost) || 0),
     status: "Confirmado" as OrderStatus,
     notes: payload.notes?.trim() || null
   };
@@ -249,44 +249,28 @@ export async function createOrder(
       establishment_id: establishmentId,
       order_id: createdOrder.id,
       product_id: item.product_id,
-      product_name: role === "staff" ? undefined : item.product_name ?? undefined,
+      product_name: item.product_name ?? undefined,
       quantity: Math.max(0.001, Number(item.quantity)),
-      unit_price: role === "staff" ? undefined : item.unit_price,
-      unit_cost: role === "staff" ? undefined : item.unit_cost,
+      unit_price: item.unit_price,
+      unit_cost: item.unit_cost,
       notes: item.notes?.trim() || null
     }));
 
     const { error: itemsError } = await client.from("order_items").insert(itemsToInsert);
     if (itemsError) {
-      if (role !== "staff") {
-        const { error: rollbackError } = await client
-          .from("orders")
-          .delete()
-          .eq("establishment_id", establishmentId)
-          .eq("id", createdOrder.id);
-
-        if (rollbackError) {
-          return {
-            data: null,
-            error: `Erro ao incluir itens (${formatSupabaseError(itemsError)}) e ao desfazer o pedido ${createdOrder.code}.`
-          };
-        }
-        return { data: null, error: formatSupabaseError(itemsError) };
-      }
-
-      // Staff não tem permissão RLS de DELETE em orders: sinaliza explicitamente sem criar produção/entrega órfã
-      await client
+      const { error: rollbackError } = await client
         .from("orders")
-        .update({
-          notes: `[Itens não gravados - revisar] ${payload.notes?.trim() ?? ""}`.trim()
-        })
+        .delete()
         .eq("establishment_id", establishmentId)
         .eq("id", createdOrder.id);
 
-      return {
-        data: null,
-        error: `Falha ao incluir os itens no pedido (${formatSupabaseError(itemsError)}). Como o perfil Equipe não pode excluir pedidos, peça a um gerente ou proprietário para revisar ou remover o pedido ${createdOrder.code}.`
-      };
+      if (rollbackError) {
+        return {
+          data: null,
+          error: `Erro ao incluir itens (${formatSupabaseError(itemsError)}) e ao desfazer o pedido ${createdOrder.code}.`
+        };
+      }
+      return { data: null, error: formatSupabaseError(itemsError) };
     }
   }
 
@@ -349,7 +333,7 @@ export async function updateOrder(
     total_cost?: number;
     notes?: string | null;
   },
-  role?: EstablishmentRole | null
+  _role?: EstablishmentRole | null
 ): Promise<ServiceResult<OrderRecord | null>> {
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
@@ -363,11 +347,8 @@ export async function updateOrder(
   if (payload.delivery_date !== undefined) updateBody.delivery_date = payload.delivery_date;
   if (payload.delivery_time !== undefined) updateBody.delivery_time = payload.delivery_time;
   if (payload.notes !== undefined) updateBody.notes = payload.notes?.trim() || null;
-
-  if (role !== "staff") {
-    if (payload.amount !== undefined) updateBody.amount = Math.max(0, Number(payload.amount) || 0);
-    if (payload.total_cost !== undefined) updateBody.total_cost = Math.max(0, Number(payload.total_cost) || 0);
-  }
+  if (payload.amount !== undefined) updateBody.amount = Math.max(0, Number(payload.amount) || 0);
+  if (payload.total_cost !== undefined) updateBody.total_cost = Math.max(0, Number(payload.total_cost) || 0);
 
   const { data, error } = await client
     .from("orders")
@@ -483,7 +464,7 @@ export async function addOrderItem(
   establishmentId: string,
   orderId: string,
   item: NewOrderItemInput,
-  role?: EstablishmentRole | null
+  _role?: EstablishmentRole | null
 ): Promise<ServiceResult<OrderItemRecord | null>> {
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
@@ -496,10 +477,10 @@ export async function addOrderItem(
       establishment_id: establishmentId,
       order_id: orderId,
       product_id: item.product_id,
-      product_name: role === "staff" ? undefined : item.product_name ?? undefined,
+      product_name: item.product_name ?? undefined,
       quantity: Math.max(0.001, Number(item.quantity) || 1),
-      unit_price: role === "staff" ? undefined : item.unit_price,
-      unit_cost: role === "staff" ? undefined : item.unit_cost,
+      unit_price: item.unit_price,
+      unit_cost: item.unit_cost,
       notes: item.notes?.trim() || null
     })
     .select("*")
@@ -520,7 +501,7 @@ export async function updateOrderItem(
     unit_cost?: number;
     notes?: string | null;
   },
-  role?: EstablishmentRole | null
+  _role?: EstablishmentRole | null
 ): Promise<ServiceResult<OrderItemRecord | null>> {
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
@@ -532,10 +513,8 @@ export async function updateOrderItem(
     notes: payload.notes?.trim() || null
   };
 
-  if (role !== "staff") {
-    if (payload.unit_price !== undefined) updateBody.unit_price = Math.max(0, Number(payload.unit_price) || 0);
-    if (payload.unit_cost !== undefined) updateBody.unit_cost = Math.max(0, Number(payload.unit_cost) || 0);
-  }
+  if (payload.unit_price !== undefined) updateBody.unit_price = Math.max(0, Number(payload.unit_price) || 0);
+  if (payload.unit_cost !== undefined) updateBody.unit_cost = Math.max(0, Number(payload.unit_cost) || 0);
 
   const { data, error } = await client
     .from("order_items")

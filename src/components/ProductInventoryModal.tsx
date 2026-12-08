@@ -1,12 +1,10 @@
 import { useState, type FormEvent } from "react";
-import { AlertTriangle, Check, Lock, Trash2, X } from "lucide-react";
-import type { EstablishmentRole } from "../types/database";
+import { AlertTriangle, Check, Trash2, X } from "lucide-react";
 import {
   createProductWithInventory,
   deleteProduct,
   ensureInventoryItem,
   updateInventoryLimits,
-  updateInventoryQuantity,
   updateProduct,
   type ProductWithInventory
 } from "../services";
@@ -17,21 +15,17 @@ const INACTIVE_BY_DEFAULT_CATEGORIES = new Set(["Insumos", "Embalagens"]);
 
 export function ProductInventoryModal({
   establishmentId,
-  userRole,
   editingItem,
   onClose,
   onSaved,
   onNotify
 }: {
   establishmentId: string;
-  userRole: EstablishmentRole | null;
   editingItem: ProductWithInventory | null;
   onClose: () => void;
   onSaved: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const isStaff = userRole === "staff";
-  const isManagerOrOwner = userRole === "owner" || userRole === "manager";
   const isEditing = Boolean(editingItem);
 
   const initialCategory = editingItem?.product.category ?? "Bolos";
@@ -61,7 +55,6 @@ export function ProductInventoryModal({
   const maxTrimmed = maxQuantity.trim();
   const maxParsed = maxTrimmed !== "" ? Number(maxTrimmed) : null;
   const hasInvalidMaxLimit =
-    !isStaff &&
     maxParsed !== null &&
     (!Number.isFinite(maxParsed) ||
       maxParsed < 0 ||
@@ -76,10 +69,6 @@ export function ProductInventoryModal({
 
   const handleSave = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!editingItem && isStaff) {
-      onNotify("Apenas proprietários e gerentes podem cadastrar novos produtos.");
-      return;
-    }
 
     const parsedQty = Number(quantity);
     if (!Number.isFinite(parsedQty) || parsedQty < 0) {
@@ -87,27 +76,6 @@ export function ProductInventoryModal({
       return;
     }
     const qtyNum = Number(parsedQty.toFixed(3));
-
-    if (isStaff && editingItem) {
-      if (!editingItem.inventory) {
-        onNotify("Este item ainda não possui controle de estoque criado por um gerente.");
-        return;
-      }
-      setBusy(true);
-      try {
-        const res = await updateInventoryQuantity(establishmentId, editingItem.inventory.id, qtyNum);
-        if (res.error) {
-          onNotify(res.error);
-          return;
-        }
-        await onSaved();
-        onNotify("Quantidade em estoque atualizada.");
-        onClose();
-      } finally {
-        setBusy(false);
-      }
-      return;
-    }
 
     if (!name.trim() || !category.trim()) {
       onNotify("Informe o nome e a categoria do produto.");
@@ -199,7 +167,7 @@ export function ProductInventoryModal({
   };
 
   const handleDelete = async () => {
-    if (!editingItem || !isManagerOrOwner) return;
+    if (!editingItem) return;
     setBusy(true);
     try {
       const res = await deleteProduct(establishmentId, editingItem.product.id);
@@ -221,22 +189,12 @@ export function ProductInventoryModal({
         <div className="modal-head">
           <div>
             <h2>{isEditing ? "Editar produto e estoque" : "Novo produto"}</h2>
-            <p>
-              {isStaff
-                ? "Atualize a quantidade disponível em estoque."
-                : "Configure preço, custo e limites mínimo e máximo de estoque."}
-            </p>
+            <p>Configure preço, custo e limites mínimo e máximo de estoque.</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar modal">
             <X size={19} />
           </button>
         </div>
-
-        {isStaff && (
-          <div className="soft-note" style={{ marginTop: 0, marginBottom: "14px" }}>
-            <Lock size={15} /> Perfis de equipe alteram apenas a quantidade atual em estoque. Preços, custos e limites são gerenciados pelo proprietário ou gerente.
-          </div>
-        )}
 
         <form onSubmit={handleSave}>
           <label>
@@ -245,7 +203,6 @@ export function ProductInventoryModal({
               value={name}
               onChange={e => setName(e.target.value)}
               placeholder="Ex.: Bolo Red Velvet 2kg"
-              disabled={isStaff}
             />
           </label>
 
@@ -255,7 +212,6 @@ export function ProductInventoryModal({
               <select
                 value={category}
                 onChange={e => handleCategoryChange(e.target.value)}
-                disabled={isStaff}
               >
                 {!DEFAULT_CATEGORIES.includes(category) && <option value={category}>{category}</option>}
                 {DEFAULT_CATEGORIES.map(c => (
@@ -267,7 +223,7 @@ export function ProductInventoryModal({
             </label>
             <label>
               Unidade de medida
-              <select value={unit} onChange={e => setUnit(e.target.value)} disabled={isStaff}>
+              <select value={unit} onChange={e => setUnit(e.target.value)}>
                 {!DEFAULT_UNITS.includes(unit) && <option value={unit}>{unit}</option>}
                 {DEFAULT_UNITS.map(u => (
                   <option key={u} value={u}>
@@ -278,7 +234,17 @@ export function ProductInventoryModal({
             </label>
           </div>
 
-          {isStaff ? (
+          <div className="form-row">
+            <label>
+              Preço de custo (R$)
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={costPrice}
+                onChange={e => setCostPrice(e.target.value)}
+              />
+            </label>
             <label>
               Preço de venda (R$)
               <input
@@ -287,33 +253,9 @@ export function ProductInventoryModal({
                 step="0.01"
                 value={salePrice}
                 onChange={e => setSalePrice(e.target.value)}
-                disabled
               />
             </label>
-          ) : (
-            <div className="form-row">
-              <label>
-                Preço de custo (R$)
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={costPrice}
-                  onChange={e => setCostPrice(e.target.value)}
-                />
-              </label>
-              <label>
-                Preço de venda (R$)
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={salePrice}
-                  onChange={e => setSalePrice(e.target.value)}
-                />
-              </label>
-            </div>
-          )}
+          </div>
 
           <div className="form-row three-cols">
             <label>
@@ -334,7 +276,6 @@ export function ProductInventoryModal({
                 step="0.001"
                 value={minQuantity}
                 onChange={e => setMinQuantity(e.target.value)}
-                disabled={isStaff}
               />
             </label>
             <label>
@@ -346,7 +287,6 @@ export function ProductInventoryModal({
                 value={maxQuantity}
                 onChange={e => setMaxQuantity(e.target.value)}
                 placeholder="Sem limite"
-                disabled={isStaff}
               />
             </label>
           </div>
@@ -358,21 +298,19 @@ export function ProductInventoryModal({
             </div>
           )}
 
-          {isManagerOrOwner && (
-            <label className="checkbox-inline">
-              <input
-                type="checkbox"
-                checked={active}
-                onChange={e => {
-                  setActiveTouched(true);
-                  setActive(e.target.checked);
-                }}
-              />
-              <span>Produto ativo no catálogo para novos pedidos</span>
-            </label>
-          )}
+          <label className="checkbox-inline">
+            <input
+              type="checkbox"
+              checked={active}
+              onChange={e => {
+                setActiveTouched(true);
+                setActive(e.target.checked);
+              }}
+            />
+            <span>Produto ativo no catálogo para novos pedidos</span>
+          </label>
 
-          {confirmDelete && isEditing && isManagerOrOwner && (
+          {confirmDelete && isEditing && (
             <div className="confirm-banner">
               <span>Excluir <b>{editingItem?.product.name}</b> do catálogo e do estoque?</span>
               <div className="modal-actions-group">
@@ -397,7 +335,7 @@ export function ProductInventoryModal({
           )}
 
           <div className="modal-actions space-between">
-            {isEditing && isManagerOrOwner ? (
+            {isEditing ? (
               <button
                 type="button"
                 className="outline-btn danger-btn"

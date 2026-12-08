@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2, X, CreditCard, Package, ClipboardList, Check, Pencil } from "lucide-react";
 import type {
   CustomerRecord,
-  EstablishmentRole,
   OrderItemRecord,
   OrderRecord,
   OrderStatus,
@@ -51,7 +50,6 @@ export function OrderDetailsModal({
   customers,
   establishmentId,
   userId,
-  userRole,
   onClose,
   onUpdated,
   onNotify
@@ -63,16 +61,12 @@ export function OrderDetailsModal({
   customers: CustomerRecord[];
   establishmentId: string;
   userId: string;
-  userRole: EstablishmentRole | null;
   onClose: () => void;
   onUpdated: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
   const [tab, setTab] = useState<"resumo" | "itens" | "pagamentos">("resumo");
   const [busy, setBusy] = useState(false);
-
-  const isManagerOrOwner = userRole === "owner" || userRole === "manager";
-  const isStaff = userRole === "staff";
 
   // Edição do pedido
   const [customerId, setCustomerId] = useState<string>(order.customer_id ?? "");
@@ -147,7 +141,7 @@ export function OrderDetailsModal({
 
     setBusy(true);
     try {
-      const canEditDirectAmount = isManagerOrOwner && items.length === 0;
+      const canEditDirectAmount = items.length === 0;
       const updatePayload = {
         customer_id: customerId || null,
         customer_name: customerName.trim(),
@@ -157,7 +151,7 @@ export function OrderDetailsModal({
         amount: canEditDirectAmount ? Math.max(0, Number(amount) || 0) : undefined,
         notes: notes.trim() || null
       };
-      const res = await updateOrder(establishmentId, order.id, updatePayload, userRole);
+      const res = await updateOrder(establishmentId, order.id, updatePayload);
 
       if (res.error) {
         onNotify(`Erro ao atualizar pedido: ${res.error}`);
@@ -180,7 +174,6 @@ export function OrderDetailsModal({
   };
 
   const handleDeleteOrder = async () => {
-    if (!isManagerOrOwner) return;
     if (payments.length > 0) {
       onNotify("Este pedido possui pagamentos registrados no histórico e não pode ser excluído.");
       return;
@@ -215,7 +208,7 @@ export function OrderDetailsModal({
     if (!selected) return;
 
     const customPrice =
-      isManagerOrOwner && newItemPrice.trim() !== "" ? Number(newItemPrice) : selected.sale_price;
+      newItemPrice.trim() !== "" ? Number(newItemPrice) : selected.sale_price;
 
     const itemPayload = {
       product_id: selected.id,
@@ -228,7 +221,7 @@ export function OrderDetailsModal({
 
     setBusy(true);
     try {
-      const res = await addOrderItem(establishmentId, order.id, itemPayload, userRole);
+      const res = await addOrderItem(establishmentId, order.id, itemPayload);
 
       if (res.error) {
         onNotify(res.error);
@@ -269,7 +262,7 @@ export function OrderDetailsModal({
       notes: editItemNotes.trim() || null
     };
 
-    if (isManagerOrOwner && editItemPrice.trim() !== "") {
+    if (editItemPrice.trim() !== "") {
       const parsedPrice = Number(editItemPrice);
       if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
         onNotify("Informe um preço unitário válido.");
@@ -280,7 +273,7 @@ export function OrderDetailsModal({
 
     setBusy(true);
     try {
-      const res = await updateOrderItem(establishmentId, item.id, payload, userRole);
+      const res = await updateOrderItem(establishmentId, item.id, payload);
       if (res.error) {
         onNotify(res.error);
         return;
@@ -300,7 +293,7 @@ export function OrderDetailsModal({
     setBusy(true);
     try {
       const payload = { quantity: nextQty, notes: item.notes };
-      const res = await updateOrderItem(establishmentId, item.id, payload, userRole);
+      const res = await updateOrderItem(establishmentId, item.id, payload);
       if (res.error) {
         onNotify(res.error);
         return;
@@ -312,7 +305,6 @@ export function OrderDetailsModal({
   };
 
   const handleDeleteItem = async (itemId: string) => {
-    if (!isManagerOrOwner) return;
     setBusy(true);
     try {
       const res = await deleteOrderItem(establishmentId, itemId);
@@ -335,7 +327,7 @@ export function OrderDetailsModal({
       return;
     }
 
-    const effectiveStatus: PaymentStatus = isStaff ? "Pago" : payStatus;
+    const effectiveStatus: PaymentStatus = payStatus;
     if (effectiveStatus === "Pago" && val > order.pending_amount + 0.001) {
       onNotify(`O valor excede o saldo pendente (${money(order.pending_amount)}).`);
       return;
@@ -351,7 +343,7 @@ export function OrderDetailsModal({
 
     setBusy(true);
     try {
-      const res = await createPayment(establishmentId, userId, paymentPayload, userRole);
+      const res = await createPayment(establishmentId, userId, paymentPayload);
 
       if (res.error) {
         onNotify(res.error);
@@ -368,7 +360,6 @@ export function OrderDetailsModal({
   };
 
   const handleChangePaymentStatus = async (paymentId: string, nextStatus: PaymentStatus) => {
-    if (!isManagerOrOwner) return;
     setBusy(true);
     try {
       const res = await updatePaymentStatus(establishmentId, paymentId, nextStatus);
@@ -384,7 +375,6 @@ export function OrderDetailsModal({
   };
 
   const handleDeletePayment = async (paymentId: string) => {
-    if (!isManagerOrOwner) return;
     setBusy(true);
     try {
       const res = await deletePayment(establishmentId, paymentId);
@@ -514,7 +504,7 @@ export function OrderDetailsModal({
                   step="0.01"
                   value={amount}
                   onChange={e => setAmount(e.target.value)}
-                  disabled={isStaff || items.length > 0}
+                  disabled={items.length > 0}
                 />
                 {items.length > 0 && (
                   <span className="field-hint">Calculado automaticamente pelos itens.</span>
@@ -529,12 +519,12 @@ export function OrderDetailsModal({
                 placeholder="Detalhes de sabor, decoração ou entrega"
               />
             </label>
-            {isManagerOrOwner && payments.length > 0 && (
+            {payments.length > 0 && (
               <div className="soft-note" style={{ marginTop: 0, marginBottom: "14px" }}>
                 <CreditCard size={15} /> Este pedido possui {payments.length} pagamento(s) registrado(s) no histórico e não pode ser excluído.
               </div>
             )}
-            {confirmDeleteOrder && isManagerOrOwner && payments.length === 0 && (
+            {confirmDeleteOrder && payments.length === 0 && (
               <div className="confirm-banner">
                 <span>Confirmar exclusão definitiva do pedido <b>{order.code}</b>?</span>
                 <div className="modal-actions-group">
@@ -558,23 +548,19 @@ export function OrderDetailsModal({
               </div>
             )}
             <div className="modal-actions space-between">
-              {isManagerOrOwner ? (
-                <button
-                  type="button"
-                  className="outline-btn danger-btn"
-                  onClick={() => setConfirmDeleteOrder(true)}
-                  disabled={busy || payments.length > 0 || confirmDeleteOrder}
-                  title={
-                    payments.length > 0
-                      ? "Pedidos com pagamentos registrados no histórico não podem ser excluídos."
-                      : undefined
-                  }
-                >
-                  <Trash2 size={15} /> Excluir pedido
-                </button>
-              ) : (
-                <span />
-              )}
+              <button
+                type="button"
+                className="outline-btn danger-btn"
+                onClick={() => setConfirmDeleteOrder(true)}
+                disabled={busy || payments.length > 0 || confirmDeleteOrder}
+                title={
+                  payments.length > 0
+                    ? "Pedidos com pagamentos registrados no histórico não podem ser excluídos."
+                    : undefined
+                }
+              >
+                <Trash2 size={15} /> Excluir pedido
+              </button>
               <div className="modal-actions-group">
                 <button type="button" className="outline-btn" onClick={onClose}>
                   Fechar
@@ -634,20 +620,18 @@ export function OrderDetailsModal({
                           >
                             <Pencil size={14} />
                           </button>
-                          {isManagerOrOwner && (
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              disabled={busy}
-                              onClick={() => {
-                                setEditingItemId(null);
-                                setConfirmDeleteItemId(isConfirmingDel ? null : item.id);
-                              }}
-                              aria-label="Remover item"
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            disabled={busy}
+                            onClick={() => {
+                              setEditingItemId(null);
+                              setConfirmDeleteItemId(isConfirmingDel ? null : item.id);
+                            }}
+                            aria-label="Remover item"
+                          >
+                            <Trash2 size={15} />
+                          </button>
                         </div>
                       </div>
 
@@ -663,18 +647,16 @@ export function OrderDetailsModal({
                               onChange={e => setEditItemQty(e.target.value)}
                             />
                           </label>
-                          {isManagerOrOwner && (
-                            <label>
-                              Preço unit. (R$)
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={editItemPrice}
-                                onChange={e => setEditItemPrice(e.target.value)}
-                              />
-                            </label>
-                          )}
+                          <label>
+                            Preço unit. (R$)
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={editItemPrice}
+                              onChange={e => setEditItemPrice(e.target.value)}
+                            />
+                          </label>
                           <label className="span-wide">
                             Observação do item
                             <input
@@ -704,7 +686,7 @@ export function OrderDetailsModal({
                         </div>
                       )}
 
-                      {isConfirmingDel && isManagerOrOwner && (
+                      {isConfirmingDel && (
                         <div className="confirm-banner compact">
                           <span>Remover este item do pedido?</span>
                           <div className="modal-actions-group">
@@ -766,19 +748,17 @@ export function OrderDetailsModal({
                   </label>
                 </div>
                 <div className="form-row">
-                  {isManagerOrOwner && (
-                    <label>
-                      Preço unitário (opcional)
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={newItemPrice}
-                        onChange={e => setNewItemPrice(e.target.value)}
-                        placeholder="Padrão do catálogo"
-                      />
-                    </label>
-                  )}
+                  <label>
+                    Preço unitário (opcional)
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={newItemPrice}
+                      onChange={e => setNewItemPrice(e.target.value)}
+                      placeholder="Padrão do catálogo"
+                    />
+                  </label>
                   <label>
                     Observação do item
                     <input
@@ -818,38 +798,36 @@ export function OrderDetailsModal({
                             {p.notes ? ` · ${p.notes}` : ""}
                           </small>
                         </div>
-                        {isManagerOrOwner && (
-                          <div className="sublist-actions">
-                            <select
-                              className="compact-select"
-                              value={p.status}
-                              disabled={busy}
-                              onChange={e =>
-                                void handleChangePaymentStatus(p.id, e.target.value as PaymentStatus)
-                              }
-                            >
-                              {PAYMENT_STATUSES.map(st => (
-                                <option key={st} value={st}>
-                                  {st}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              disabled={busy}
-                              onClick={() =>
-                                setConfirmDeletePaymentId(isConfirmingPay ? null : p.id)
-                              }
-                              aria-label="Excluir pagamento"
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        )}
+                        <div className="sublist-actions">
+                          <select
+                            className="compact-select"
+                            value={p.status}
+                            disabled={busy}
+                            onChange={e =>
+                              void handleChangePaymentStatus(p.id, e.target.value as PaymentStatus)
+                            }
+                          >
+                            {PAYMENT_STATUSES.map(st => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            disabled={busy}
+                            onClick={() =>
+                              setConfirmDeletePaymentId(isConfirmingPay ? null : p.id)
+                            }
+                            aria-label="Excluir pagamento"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
                       </div>
 
-                      {isConfirmingPay && isManagerOrOwner && (
+                      {isConfirmingPay && (
                         <div className="confirm-banner compact">
                           <span>Excluir este lançamento de {money(Number(p.amount))}?</span>
                           <div className="modal-actions-group">
@@ -911,18 +889,16 @@ export function OrderDetailsModal({
                 </label>
               </div>
               <div className="form-row">
-                {isManagerOrOwner && (
-                  <label>
-                    Status
-                    <select
-                      value={payStatus}
-                      onChange={e => setPayStatus(e.target.value as PaymentStatus)}
-                    >
-                      <option value="Pago">Pago</option>
-                      <option value="Pendente">Pendente</option>
-                    </select>
-                  </label>
-                )}
+                <label>
+                  Status
+                  <select
+                    value={payStatus}
+                    onChange={e => setPayStatus(e.target.value as PaymentStatus)}
+                  >
+                    <option value="Pago">Pago</option>
+                    <option value="Pendente">Pendente</option>
+                  </select>
+                </label>
                 <label>
                   Observação
                   <input
@@ -932,11 +908,6 @@ export function OrderDetailsModal({
                   />
                 </label>
               </div>
-              {isStaff && (
-                <p className="field-hint" style={{ margin: "0 0 12px" }}>
-                  Pagamentos registrados por equipe entram automaticamente com status Pago.
-                </p>
-              )}
               <button type="button" className="primary-btn" onClick={handleAddPayment} disabled={busy}>
                 <Plus size={15} /> Registrar pagamento
               </button>

@@ -4,7 +4,7 @@ import {
   Settings, Search, Bell, Plus, Download, ChevronDown, CalendarDays, Clock3,
   TrendingUp, ArrowUpRight, MoreHorizontal, Menu, X, CakeSlice, AlertTriangle,
   CheckCircle2, CircleDollarSign, ShoppingBag, CalendarCheck, Filter,
-  Phone, Store, UserRound, Save, PackageCheck, Sparkles, LogOut, Lock, Trash2, Copy, UsersRound,
+  Phone, Store, UserRound, Save, PackageCheck, Sparkles, LogOut, Copy,
   Pencil, Check, ArrowLeftRight
 } from "lucide-react";
 import {
@@ -33,8 +33,6 @@ import type {
   DeliveryRecord,
   DeliveryStatus,
   Establishment,
-  EstablishmentMemberRecord,
-  EstablishmentRole,
   ExpenseRecord,
   InventoryAlertView,
   MonthlyFinancialSummaryView,
@@ -48,7 +46,6 @@ import type {
   StockLevel
 } from "../types/database";
 import {
-  addEstablishmentMember,
   createEstablishment,
   createOrder as createSupabaseOrder,
   ensureUserEstablishment,
@@ -56,7 +53,6 @@ import {
   getEstablishmentSettings,
   listCustomers,
   listDeliveries,
-  listEstablishmentMembers,
   listExpenses,
   listInventoryAlerts,
   listMonthlyFinancialSummaries,
@@ -70,22 +66,19 @@ import {
   orderStatusToProductionStage,
   parseAuthCallbackFromUrl,
   productionStageToOrderStatus,
-  removeEstablishmentMember,
   saveEstablishmentSettings,
   sendPasswordReset,
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
   updateDelivery,
-  updateEstablishmentMemberRole,
   updateInventoryQuantity,
   updateOrderStatus as updateSupabaseOrderStatus,
   updateProductionStage,
   updateUserPassword,
   upsertProductionTaskForOrder,
   type NewOrderItemInput,
-  type ProductWithInventory,
-  type ServiceResult
+  type ProductWithInventory
 } from "../services";
 import { OrderDetailsModal } from "./OrderDetailsModal";
 import { DeliveryModal } from "./DeliveryModal";
@@ -118,12 +111,6 @@ const DEFAULT_SETTINGS: ShopSettings = {
   shopName: "Encomenda Fácil",
   whatsapp: "",
   email: ""
-};
-
-const ROLE_LABELS: Record<EstablishmentRole, string> = {
-  owner: "Proprietário",
-  manager: "Gerente",
-  staff: "Equipe"
 };
 
 function getBrandInitials(name: string): string {
@@ -285,7 +272,6 @@ export default function EncomendaApp() {
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [monthlySummaries, setMonthlySummaries] = useState<MonthlyFinancialSummaryView[]>([]);
   const [orderSummaries, setOrderSummaries] = useState<OrderFinancialSummaryView[]>([]);
-  const [members, setMembers] = useState<EstablishmentMemberRecord[]>([]);
 
   const [search, setSearch] = useState("");
   const [dateFilter, setDateFilter] = useState("");
@@ -332,10 +318,6 @@ export default function EncomendaApp() {
   const [editingStockQty, setEditingStockQty] = useState("");
   const [savingStockId, setSavingStockId] = useState<string | null>(null);
 
-  const [newMemberUserId, setNewMemberUserId] = useState("");
-  const [newMemberRole, setNewMemberRole] = useState<"manager" | "staff">("staff");
-  const [confirmRemoveMemberId, setConfirmRemoveMemberId] = useState<string | null>(null);
-  const [teamBusy, setTeamBusy] = useState(false);
   const [newShopName, setNewShopName] = useState("");
   const [creatingShopBusy, setCreatingShopBusy] = useState(false);
   const [switchingStoreBusy, setSwitchingStoreBusy] = useState(false);
@@ -345,7 +327,6 @@ export default function EncomendaApp() {
   const [sessionUser, setSessionUser] = useState<User | null>(null);
   const [establishments, setEstablishments] = useState<Establishment[]>([]);
   const [establishmentId, setEstablishmentId] = useState<string | null>(null);
-  const [userRole, setUserRole] = useState<EstablishmentRole | null>(null);
   const [schemaMissing, setSchemaMissing] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
@@ -373,8 +354,7 @@ export default function EncomendaApp() {
   const activeShopName = shopName.trim() || DEFAULT_SETTINGS.shopName;
   const brandInitials = useMemo(() => getBrandInitials(activeShopName), [activeShopName]);
 
-  const fetchOperationalData = async (estId: string, role?: EstablishmentRole | null) => {
-    const canSeeFinances = role === "owner" || role === "manager";
+  const fetchOperationalData = async (estId: string) => {
     const [
       ordersRes,
       itemsRes,
@@ -384,7 +364,6 @@ export default function EncomendaApp() {
       customersRes,
       productsRes,
       alertsRes,
-      membersRes,
       orderFinRes,
       expensesRes,
       monthlyFinRes
@@ -395,18 +374,11 @@ export default function EncomendaApp() {
       listProductionTasks(estId),
       listDeliveries(estId),
       listCustomers(estId),
-      listProductsWithInventory(estId, role),
+      listProductsWithInventory(estId),
       listInventoryAlerts(estId),
-      listEstablishmentMembers(estId),
-      canSeeFinances
-        ? listOrderFinancialSummaries(estId)
-        : Promise.resolve<ServiceResult<OrderFinancialSummaryView[]>>({ data: [] }),
-      canSeeFinances
-        ? listExpenses(estId)
-        : Promise.resolve<ServiceResult<ExpenseRecord[]>>({ data: [] }),
-      canSeeFinances
-        ? listMonthlyFinancialSummaries(estId)
-        : Promise.resolve<ServiceResult<MonthlyFinancialSummaryView[]>>({ data: [] })
+      listOrderFinancialSummaries(estId),
+      listExpenses(estId),
+      listMonthlyFinancialSummaries(estId)
     ]);
 
     if (
@@ -414,8 +386,7 @@ export default function EncomendaApp() {
       itemsRes.schemaMissing ||
       paymentsRes.schemaMissing ||
       tasksRes.schemaMissing ||
-      deliveriesRes.schemaMissing ||
-      membersRes.schemaMissing
+      deliveriesRes.schemaMissing
     ) {
       setSchemaMissing(true);
       return;
@@ -435,7 +406,6 @@ export default function EncomendaApp() {
     setDbCustomers(customersRes.error ? [] : customersRes.data);
     setDbProducts(productsRes.error ? [] : productsRes.data);
     setInventoryAlerts(alertsRes.error ? [] : alertsRes.data);
-    setMembers(membersRes.error ? [] : membersRes.data);
     setOrderSummaries(orderFinRes.error ? [] : orderFinRes.data);
     setExpenses(expensesRes.error ? [] : expensesRes.data);
     setMonthlySummaries(monthlyFinRes.error ? [] : monthlyFinRes.data);
@@ -443,7 +413,7 @@ export default function EncomendaApp() {
 
   const refreshWorkspaceData = async () => {
     if (!establishmentId) return;
-    await fetchOperationalData(establishmentId, userRole);
+    await fetchOperationalData(establishmentId);
   };
 
   const loadEstablishmentData = async (est: Establishment, userIdOverride?: string) => {
@@ -467,7 +437,6 @@ export default function EncomendaApp() {
       if (activeUserId) {
         clearSavedEstablishmentId(activeUserId);
       }
-      setUserRole(null);
       setWorkspaceError("Você não possui acesso ativo a este estabelecimento.");
       return;
     }
@@ -475,8 +444,6 @@ export default function EncomendaApp() {
     if (activeUserId) {
       saveActiveEstablishmentId(activeUserId, est.id);
     }
-
-    setUserRole(roleRes.data);
 
     if (settingsRes.data) {
       setShopName(settingsRes.data.shop_name);
@@ -490,7 +457,7 @@ export default function EncomendaApp() {
       setSeasonalDecorEnabled(true);
     }
 
-    await fetchOperationalData(est.id, roleRes.data);
+    await fetchOperationalData(est.id);
   };
 
   const loadSupabaseWorkspace = async (user: User, preferredEstablishmentId?: string) => {
@@ -507,7 +474,6 @@ export default function EncomendaApp() {
         setSchemaMissing(true);
         setEstablishmentId(null);
         setEstablishments([]);
-        setUserRole(null);
         return;
       }
       if (listRes.error) {
@@ -605,7 +571,6 @@ export default function EncomendaApp() {
         setRecoveryError("");
         setEstablishmentId(null);
         setEstablishments([]);
-        setUserRole(null);
         setSchemaMissing(false);
         setWorkspaceError("");
         setOrders([]);
@@ -619,7 +584,6 @@ export default function EncomendaApp() {
         setExpenses([]);
         setMonthlySummaries([]);
         setOrderSummaries([]);
-        setMembers([]);
         setSelectedOrderId(null);
         setDeliveryModalOpen(false);
         setEditingDelivery(null);
@@ -634,7 +598,6 @@ export default function EncomendaApp() {
         setEmail("");
         setSeasonalDecorEnabled(SHOW_SEASONAL_DECOR);
         setProfileMenuOpen(false);
-        setConfirmRemoveMemberId(null);
       }
     });
 
@@ -679,7 +642,6 @@ export default function EncomendaApp() {
     setProductActiveFilter("all");
     setDeliveryFilter("Pendentes");
     setExpenseCategoryFilter("Todas");
-    setConfirmRemoveMemberId(null);
     setEditingStockId(null);
   };
 
@@ -698,7 +660,6 @@ export default function EncomendaApp() {
       setExpenseModalOpen(false);
       setEditingExpense(null);
       setProfileMenuOpen(false);
-      setConfirmRemoveMemberId(null);
       setEditingStockId(null);
       setSearch("");
       setDateFilter("");
@@ -982,8 +943,7 @@ export default function EncomendaApp() {
           address: newOrderAddress.trim() || null,
           notes: newOrderNotes.trim() || null,
           items: mappedItems
-        },
-        userRole
+        }
       );
 
       if (res.error || !res.data) {
@@ -1003,10 +963,6 @@ export default function EncomendaApp() {
     event?.preventDefault();
     if (!establishmentId || schemaMissing) {
       notify("Conecte sua conta para salvar as configurações no banco.");
-      return;
-    }
-    if (userRole === "staff") {
-      notify("Apenas proprietários e gerentes podem alterar as configurações da loja.");
       return;
     }
 
@@ -1029,19 +985,16 @@ export default function EncomendaApp() {
         whatsapp: whatsapp.trim() || null,
         email: email.trim() || null,
         seasonal_decor_enabled: seasonalDecorEnabled
-      },
-      userRole
+      }
     );
 
     if (res.error) {
       notify(`Erro ao salvar configurações: ${res.error}`);
       return;
     }
-    if (userRole === "owner") {
-      setEstablishments(prev =>
-        prev.map(est => (est.id === establishmentId ? { ...est, name: normalizedName } : est))
-      );
-    }
+    setEstablishments(prev =>
+      prev.map(est => (est.id === establishmentId ? { ...est, name: normalizedName } : est))
+    );
     notify(`Configurações salvas para "${normalizedName}".`);
   };
 
@@ -1085,67 +1038,8 @@ export default function EncomendaApp() {
     }
   };
 
-  const handleAddMember = async () => {
-    if (!establishmentId || userRole !== "owner") return;
-    if (!isValidUuid(newMemberUserId)) {
-      notify("Informe um User ID (UUID) válido do usuário cadastrado no Supabase.");
-      return;
-    }
-    if (newMemberUserId.trim() === sessionUser?.id) {
-      notify("Você já faz parte deste estabelecimento como proprietário.");
-      return;
-    }
-
-    setTeamBusy(true);
-    try {
-      const res = await addEstablishmentMember(establishmentId, newMemberUserId.trim(), newMemberRole);
-      if (res.error) {
-        notify(res.error);
-        return;
-      }
-      setNewMemberUserId("");
-      await refreshWorkspaceData();
-      notify("Membro adicionado ao estabelecimento.");
-    } finally {
-      setTeamBusy(false);
-    }
-  };
-
-  const handleUpdateMemberRole = async (member: EstablishmentMemberRecord, role: "manager" | "staff") => {
-    if (!establishmentId || userRole !== "owner" || member.user_id === sessionUser?.id) return;
-    setTeamBusy(true);
-    try {
-      const res = await updateEstablishmentMemberRole(establishmentId, member.id, role);
-      if (res.error) {
-        notify(res.error);
-        return;
-      }
-      await refreshWorkspaceData();
-      notify(`Permissão atualizada para ${ROLE_LABELS[role]}.`);
-    } finally {
-      setTeamBusy(false);
-    }
-  };
-
-  const handleRemoveMember = async (member: EstablishmentMemberRecord) => {
-    if (!establishmentId || userRole !== "owner" || member.user_id === sessionUser?.id) return;
-    setTeamBusy(true);
-    try {
-      const res = await removeEstablishmentMember(establishmentId, member.id);
-      if (res.error) {
-        notify(res.error);
-        return;
-      }
-      setConfirmRemoveMemberId(null);
-      await refreshWorkspaceData();
-      notify("Membro removido da equipe.");
-    } finally {
-      setTeamBusy(false);
-    }
-  };
-
   const handleCreateNewEstablishment = async () => {
-    if (!sessionUser || userRole !== "owner") return;
+    if (!sessionUser) return;
     if (!newShopName.trim()) {
       notify("Informe o nome do novo estabelecimento.");
       return;
@@ -1957,8 +1851,6 @@ export default function EncomendaApp() {
     );
   };
 
-  const canManageSettings = userRole === "owner" || userRole === "manager";
-
   const renderInventory = () => {
     const summary = computeInventorySummary(dbProducts);
     const filteredProducts = dbProducts.filter(item => {
@@ -2030,13 +1922,12 @@ export default function EncomendaApp() {
               >
                 <ArrowLeftRight size={15} /> Atualizar estoque
               </button>
-              {canManageSettings &&
-                actionButton("Adicionar produto", () => {
-                  setMobileOpen(false);
-                  setProfileMenuOpen(false);
-                  setEditingProduct(null);
-                  setProductModalOpen(true);
-                })}
+              {actionButton("Adicionar produto", () => {
+                setMobileOpen(false);
+                setProfileMenuOpen(false);
+                setEditingProduct(null);
+                setProductModalOpen(true);
+              })}
             </div>
           }
         />
@@ -2049,17 +1940,10 @@ export default function EncomendaApp() {
             <span>Alertas de estoque</span>
             <b className="warn-text">{summary.alertItems}</b>
           </div>
-          {canManageSettings ? (
-            <div className="card">
-              <span>Valor em estoque</span>
-              <b>{money(summary.stockValue)}</b>
-            </div>
-          ) : (
-            <div className="card">
-              <span>Itens ativos</span>
-              <b>{dbProducts.filter(p => p.product.active).length}</b>
-            </div>
-          )}
+          <div className="card">
+            <span>Valor em estoque</span>
+            <b>{money(summary.stockValue)}</b>
+          </div>
         </div>
         <div className="card filter-card" style={{ marginBottom: "16px", alignItems: "flex-start" }}>
           <div className="search-wrap">
@@ -2223,15 +2107,7 @@ export default function EncomendaApp() {
                     {maxQty !== null ? ` · máx ${maxQty}` : ""}
                   </span>
                   <b>
-                    {canManageSettings ? (
-                      <>
-                        {money(Number(p.cost_price))} <small>/ custo</small>
-                      </>
-                    ) : (
-                      <>
-                        {money(Number(p.sale_price))} <small>/ venda</small>
-                      </>
-                    )}
+                    {money(Number(p.cost_price))} <small>/ custo</small>
                   </b>
                 </div>
               </div>
@@ -2247,7 +2123,7 @@ export default function EncomendaApp() {
                   ? "Nenhum produto ou insumo cadastrado ainda."
                   : "Nenhum produto encontrado para o filtro atual."}
               </span>
-              {dbProducts.length === 0 && canManageSettings && (
+              {dbProducts.length === 0 && (
                 <button
                   type="button"
                   className="primary-btn"
@@ -2381,17 +2257,12 @@ export default function EncomendaApp() {
 
     const periodOrder: ReportPeriodKey[] = ["7d", "30d", "month", "all"];
     const nextPeriod = periodOrder[(periodOrder.indexOf(reportPeriod) + 1) % periodOrder.length];
-    const openOrdersCount = Math.max(0, report.filteredOrders.length - report.completedCount);
 
     return (
       <>
         <SectionTitle
           title="Relatórios"
-          subtitle={
-            canManageSettings
-              ? "Entenda os resultados, custos, despesas e lucro real do negócio."
-              : "Acompanhe o volume operacional de encomendas por período."
-          }
+          subtitle="Entenda os resultados, custos, despesas e lucro real do negócio."
           action={
             <button
               type="button"
@@ -2402,78 +2273,43 @@ export default function EncomendaApp() {
             </button>
           }
         />
-        {canManageSettings ? (
-          <div className="metrics-grid three">
-            <Metric
-              label="Faturamento"
-              value={money(report.revenue)}
-              note={`Recebido: ${money(report.received)}`}
-              icon={CircleDollarSign}
-            />
-            <Metric
-              label="Pedidos concluídos"
-              value={String(report.completedCount)}
-              note={`de ${report.filteredOrders.length} pedidos no período`}
-              icon={PackageCheck}
-              tone="sage"
-            />
-            <Metric
-              label="Ticket médio"
-              value={money(report.averageTicket)}
-              note={`Pendente a receber: ${money(report.pending)}`}
-              icon={TrendingUp}
-              tone="gold"
-            />
-          </div>
-        ) : (
-          <div className="metrics-grid three">
-            <Metric
-              label="Pedidos no período"
-              value={String(report.filteredOrders.length)}
-              note={REPORT_PERIOD_LABELS[reportPeriod]}
-              icon={ShoppingBag}
-            />
-            <Metric
-              label="Pedidos concluídos"
-              value={String(report.completedCount)}
-              note={`de ${report.filteredOrders.length} encomendas`}
-              icon={PackageCheck}
-              tone="sage"
-            />
-            <Metric
-              label="Em preparo / abertos"
-              value={String(openOrdersCount)}
-              note="Confirmados, em produção ou prontos"
-              icon={ChefHat}
-              tone="gold"
-            />
-          </div>
-        )}
+        <div className="metrics-grid three">
+          <Metric
+            label="Faturamento"
+            value={money(report.revenue)}
+            note={`Recebido: ${money(report.received)}`}
+            icon={CircleDollarSign}
+          />
+          <Metric
+            label="Pedidos concluídos"
+            value={String(report.completedCount)}
+            note={`de ${report.filteredOrders.length} pedidos no período`}
+            icon={PackageCheck}
+            tone="sage"
+          />
+          <Metric
+            label="Ticket médio"
+            value={money(report.averageTicket)}
+            note={`Pendente a receber: ${money(report.pending)}`}
+            icon={TrendingUp}
+            tone="gold"
+          />
+        </div>
         <div className="reports-grid">
           <div className="card chart-card">
             <div className="card-heading">
               <div>
-                <h3>{canManageSettings ? "Faturamento por dia" : "Pedidos por dia"}</h3>
-                <p>
-                  {canManageSettings
-                    ? `Valor das encomendas · ${REPORT_PERIOD_LABELS[reportPeriod]}`
-                    : `Volume de encomendas · ${REPORT_PERIOD_LABELS[reportPeriod]}`}
-                </p>
+                <h3>Faturamento por dia</h3>
+                <p>Valor das encomendas · {REPORT_PERIOD_LABELS[reportPeriod]}</p>
               </div>
             </div>
             <div className="chart tall">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={canManageSettings ? report.dailyRevenue : report.dailyOrders}>
+                <BarChart data={report.dailyRevenue}>
                   <CartesianGrid stroke="#F0E8DF" vertical={false} />
                   <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: "#9B8B7D", fontSize: 12 }} />
                   <YAxis hide />
-                  <Tooltip
-                    formatter={v =>
-                      canManageSettings
-                        ? money(Number(v ?? 0))
-                        : `${Number(v ?? 0)} pedido(s)`
-                    }
-                  />
+                  <Tooltip formatter={v => money(Number(v ?? 0))} />
                   <Bar dataKey="value" fill="#A9774E" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
@@ -2515,146 +2351,133 @@ export default function EncomendaApp() {
           </div>
         </div>
 
-        {canManageSettings ? (
-          <div className="reports-finance-grid">
-            <div className="card">
-              <div className="card-heading">
-                <div>
-                  <h3>Despesas operacionais</h3>
-                  <p>Lançamentos registrados no período ({visibleExpenses.length})</p>
-                </div>
-                <button
-                  className="primary-btn"
-                  onClick={() => {
-                    setEditingExpense(null);
-                    setExpenseModalOpen(true);
-                  }}
-                >
-                  <Plus size={15} /> Nova despesa
-                </button>
+        <div className="reports-finance-grid">
+          <div className="card">
+            <div className="card-heading">
+              <div>
+                <h3>Despesas operacionais</h3>
+                <p>Lançamentos registrados no período ({visibleExpenses.length})</p>
               </div>
+              <button
+                className="primary-btn"
+                onClick={() => {
+                  setEditingExpense(null);
+                  setExpenseModalOpen(true);
+                }}
+              >
+                <Plus size={15} /> Nova despesa
+              </button>
+            </div>
 
-              {expenseCategories.length > 1 && (
-                <div className="orders-status-bar" style={{ marginBottom: "12px" }}>
-                  {expenseCategories.map(cat => (
+            {expenseCategories.length > 1 && (
+              <div className="orders-status-bar" style={{ marginBottom: "12px" }}>
+                {expenseCategories.map(cat => (
+                  <button
+                    key={cat}
+                    className={`status-chip ${expenseCategoryFilter === cat ? "active" : ""}`}
+                    onClick={() => setExpenseCategoryFilter(cat)}
+                  >
+                    <span>{cat}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {visibleExpenses.length > 0 ? (
+              <div className="sublist" style={{ marginBottom: 0 }}>
+                {visibleExpenses.map(exp => (
+                  <div className="sublist-row" key={exp.id}>
+                    <div className="sublist-main">
+                      <b>
+                        {exp.description} · {money(Number(exp.amount))}
+                      </b>
+                      <small>
+                        {exp.category} · {dateBR(exp.expense_date)}
+                        {exp.payment_method ? ` · ${exp.payment_method}` : ""}
+                      </small>
+                    </div>
                     <button
-                      key={cat}
-                      className={`status-chip ${expenseCategoryFilter === cat ? "active" : ""}`}
-                      onClick={() => setExpenseCategoryFilter(cat)}
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Editar despesa ${exp.description}`}
+                      onClick={() => {
+                        setEditingExpense(exp);
+                        setExpenseModalOpen(true);
+                      }}
                     >
-                      <span>{cat}</span>
+                      <MoreHorizontal size={16} />
                     </button>
-                  ))}
-                </div>
-              )}
-
-              {visibleExpenses.length > 0 ? (
-                <div className="sublist" style={{ marginBottom: 0 }}>
-                  {visibleExpenses.map(exp => (
-                    <div className="sublist-row" key={exp.id}>
-                      <div className="sublist-main">
-                        <b>
-                          {exp.description} · {money(Number(exp.amount))}
-                        </b>
-                        <small>
-                          {exp.category} · {dateBR(exp.expense_date)}
-                          {exp.payment_method ? ` · ${exp.payment_method}` : ""}
-                        </small>
-                      </div>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={`Editar despesa ${exp.description}`}
-                        onClick={() => {
-                          setEditingExpense(exp);
-                          setExpenseModalOpen(true);
-                        }}
-                      >
-                        <MoreHorizontal size={16} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="soft-note" style={{ marginTop: 0 }}>
-                  <CircleDollarSign size={15} /> Nenhuma despesa registrada neste período.
-                </div>
-              )}
-            </div>
-
-            <div className="card">
-              <div className="card-heading">
-                <div>
-                  <h3>Resultado financeiro</h3>
-                  <p>Lucro líquido considerando custos e despesas</p>
-                </div>
+                  </div>
+                ))}
               </div>
-              <div className="finance-kpis">
-                <div className="finance-kpi-tile">
-                  <span>Custo dos produtos</span>
-                  <b>{money(report.productCost)}</b>
-                </div>
-                <div className="finance-kpi-tile">
-                  <span>Despesas</span>
-                  <b>{money(report.expensesTotal)}</b>
-                </div>
-                <div className="finance-kpi-tile">
-                  <span>Recebido</span>
-                  <b>{money(report.received)}</b>
-                </div>
-                <div className="finance-kpi-tile highlight">
-                  <span>Lucro líquido</span>
-                  <b>{money(report.netProfit)}</b>
-                </div>
+            ) : (
+              <div className="soft-note" style={{ marginTop: 0 }}>
+                <CircleDollarSign size={15} /> Nenhuma despesa registrada neste período.
               </div>
-              {report.currentMonthSummary && (
-                <div className="soft-note" style={{ marginTop: 0, marginBottom: "14px" }}>
-                  <ChartNoAxesCombined size={15} /> Resumo mensal consolidado:{" "}
-                  <b>{money(Number(report.currentMonthSummary.net_profit))}</b> de lucro líquido no mês atual.
-                </div>
-              )}
-              {report.filteredOrderSummaries.length > 0 && (
-                <div className="sublist" style={{ marginBottom: 0 }}>
-                  {report.filteredOrderSummaries.slice(0, 4).map(row => (
-                    <div className="sublist-row" key={row.order_id}>
-                      <div className="sublist-main">
-                        <b>
-                          {row.code} · {row.customer_name}
-                        </b>
-                        <small>
-                          Total {money(Number(row.total_amount))} · Custo {money(Number(row.total_cost))} · Bruto{" "}
-                          <b>{money(Number(row.gross_profit))}</b>
-                        </small>
-                      </div>
-                      <Status value={row.payment_status} />
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-heading">
+              <div>
+                <h3>Resultado financeiro</h3>
+                <p>Lucro líquido considerando custos e despesas</p>
+              </div>
+            </div>
+            <div className="finance-kpis">
+              <div className="finance-kpi-tile">
+                <span>Custo dos produtos</span>
+                <b>{money(report.productCost)}</b>
+              </div>
+              <div className="finance-kpi-tile">
+                <span>Despesas</span>
+                <b>{money(report.expensesTotal)}</b>
+              </div>
+              <div className="finance-kpi-tile">
+                <span>Recebido</span>
+                <b>{money(report.received)}</b>
+              </div>
+              <div className="finance-kpi-tile highlight">
+                <span>Lucro líquido</span>
+                <b>{money(report.netProfit)}</b>
+              </div>
+            </div>
+            {report.currentMonthSummary && (
+              <div className="soft-note" style={{ marginTop: 0, marginBottom: "14px" }}>
+                <ChartNoAxesCombined size={15} /> Resumo mensal consolidado:{" "}
+                <b>{money(Number(report.currentMonthSummary.net_profit))}</b> de lucro líquido no mês atual.
+              </div>
+            )}
+            {report.filteredOrderSummaries.length > 0 && (
+              <div className="sublist" style={{ marginBottom: 0 }}>
+                {report.filteredOrderSummaries.slice(0, 4).map(row => (
+                  <div className="sublist-row" key={row.order_id}>
+                    <div className="sublist-main">
+                      <b>
+                        {row.code} · {row.customer_name}
+                      </b>
+                      <small>
+                        Total {money(Number(row.total_amount))} · Custo {money(Number(row.total_cost))} · Bruto{" "}
+                        <b>{money(Number(row.gross_profit))}</b>
+                      </small>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                    <Status value={row.payment_status} />
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="card" style={{ padding: "20px", marginTop: "15px" }}>
-            <div className="soft-note" style={{ marginTop: 0 }}>
-              <Lock size={15} /> Despesas e demonstrativo de lucro líquido ficam disponíveis apenas para proprietários e gerentes.
-            </div>
-          </div>
-        )}
+        </div>
       </>
     );
   };
 
   const renderSettings = () => {
     const activeEstablishment = establishments.find(item => item.id === establishmentId);
-    const selfDisplayName =
-      typeof sessionUser?.user_metadata?.full_name === "string" &&
-      sessionUser.user_metadata.full_name.trim()
-        ? sessionUser.user_metadata.full_name.trim()
-        : sessionUser?.email ?? activeShopName;
 
     return (
       <>
-        <SectionTitle title="Configurações" subtitle="Gerencie as informações, lojas e permissões da sua equipe." />
+        <SectionTitle title="Configurações" subtitle="Gerencie as informações e lojas do seu estabelecimento." />
         <div className="settings-layout">
           <div className="card settings-card">
             <div className="settings-heading">
@@ -2701,7 +2524,6 @@ export default function EncomendaApp() {
                   value={shopName}
                   onChange={e => setShopName(e.target.value)}
                   placeholder="Ex.: Doce com Você"
-                  disabled={!canManageSettings}
                 />
                 <span className="field-hint">Atualiza o nome no menu lateral e no cabeçalho superior.</span>
               </label>
@@ -2711,7 +2533,6 @@ export default function EncomendaApp() {
                   value={whatsapp}
                   onChange={e => setWhatsapp(e.target.value)}
                   placeholder="(11) 99999-0000"
-                  disabled={!canManageSettings}
                 />
               </label>
               <label>
@@ -2721,7 +2542,6 @@ export default function EncomendaApp() {
                   value={email}
                   onChange={e => setEmail(e.target.value)}
                   placeholder="contato@suaconfeitaria.com"
-                  disabled={!canManageSettings}
                 />
               </label>
               <label className="checkbox-inline">
@@ -2729,43 +2549,33 @@ export default function EncomendaApp() {
                   type="checkbox"
                   checked={seasonalDecorEnabled}
                   onChange={e => setSeasonalDecorEnabled(e.target.checked)}
-                  disabled={!canManageSettings}
                 />
                 Exibir decoração sazonal no menu lateral
               </label>
-              {canManageSettings ? (
-                <button className="primary-btn" type="submit">
-                  <Save size={16} /> Salvar alterações
-                </button>
-              ) : (
-                <div className="soft-note">
-                  <Lock size={15} />
-                  Apenas proprietários e gerentes podem editar os dados do estabelecimento.
-                </div>
-              )}
+              <button className="primary-btn" type="submit">
+                <Save size={16} /> Salvar alterações
+              </button>
             </form>
 
-            {userRole === "owner" && (
-              <div className="subform-box" style={{ marginTop: "18px" }}>
-                <h4>Criar novo estabelecimento</h4>
-                <div className="table-actions-row">
-                  <input
-                    value={newShopName}
-                    onChange={e => setNewShopName(e.target.value)}
-                    placeholder="Ex.: Filial Centro"
-                    style={{ flex: 1 }}
-                  />
-                  <button
-                    type="button"
-                    className="outline-btn"
-                    disabled={creatingShopBusy}
-                    onClick={() => void handleCreateNewEstablishment()}
-                  >
-                    <Plus size={14} /> {creatingShopBusy ? "Criando..." : "Criar loja"}
-                  </button>
-                </div>
+            <div className="subform-box" style={{ marginTop: "18px" }}>
+              <h4>Criar novo estabelecimento</h4>
+              <div className="table-actions-row">
+                <input
+                  value={newShopName}
+                  onChange={e => setNewShopName(e.target.value)}
+                  placeholder="Ex.: Filial Centro"
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  className="outline-btn"
+                  disabled={creatingShopBusy}
+                  onClick={() => void handleCreateNewEstablishment()}
+                >
+                  <Plus size={14} /> {creatingShopBusy ? "Criando..." : "Criar loja"}
+                </button>
               </div>
-            )}
+            </div>
           </div>
           <div className="card settings-card">
             <div className="settings-heading">
@@ -2774,7 +2584,7 @@ export default function EncomendaApp() {
               </span>
               <div>
                 <h3>Conta e acesso</h3>
-                <p>Sessão autenticada e permissões do estabelecimento.</p>
+                <p>Sessão autenticada e informações do estabelecimento.</p>
               </div>
             </div>
 
@@ -2792,12 +2602,6 @@ export default function EncomendaApp() {
               </div>
               <Status value={schemaMissing ? "Tabelas pendentes" : "Conectado"} />
             </div>
-
-            {userRole && (
-              <div className="auth-actions" style={{ marginTop: "14px" }}>
-                <span className="role-badge">Perfil: {ROLE_LABELS[userRole]}</span>
-              </div>
-            )}
 
             {sessionUser && (
               <div className="copy-id-row">
@@ -2836,142 +2640,8 @@ export default function EncomendaApp() {
                 ? workspaceError
                 : schemaMissing
                 ? "Projeto conectado, mas as tabelas ainda não foram localizadas. Verifique o schema no Supabase."
-                : "Dados isolados por estabelecimento com autenticação e políticas RLS ativas."}
+                : "Dados isolados por estabelecimento com autenticação ativa."}
             </div>
-          </div>
-        </div>
-
-        <div className="card settings-card settings-team-card">
-          <div className="settings-heading">
-            <span className="settings-icon">
-              <UsersRound size={19} />
-            </span>
-            <div>
-              <h3>Equipe e permissões</h3>
-              <p>Membros vinculados a {activeShopName} ({members.length})</p>
-            </div>
-          </div>
-
-          {userRole === "owner" ? (
-            <div className="subform-box" style={{ marginBottom: "14px" }}>
-              <h4>Adicionar membro por User ID</h4>
-              <div className="inline-add-member">
-                <input
-                  value={newMemberUserId}
-                  onChange={e => setNewMemberUserId(e.target.value)}
-                  placeholder="Cole o User ID (UUID) do colaborador"
-                />
-                <select
-                  value={newMemberRole}
-                  onChange={e => setNewMemberRole(e.target.value as "manager" | "staff")}
-                >
-                  <option value="staff">Equipe</option>
-                  <option value="manager">Gerente</option>
-                </select>
-                <button
-                  type="button"
-                  className="primary-btn"
-                  disabled={teamBusy}
-                  onClick={() => void handleAddMember()}
-                >
-                  <Plus size={15} /> Adicionar
-                </button>
-              </div>
-              <span className="field-hint">
-                O colaborador deve possuir uma conta criada no sistema e informar seu User ID exibido em Configurações. Por privacidade do Supabase Auth, e-mails de terceiros não são expostos no painel.
-              </span>
-            </div>
-          ) : (
-            <div className="soft-note" style={{ marginTop: 0, marginBottom: "14px" }}>
-              <Lock size={15} /> Apenas o proprietário do estabelecimento pode adicionar, alterar ou remover membros da equipe.
-            </div>
-          )}
-
-          <div className="sublist" style={{ marginBottom: 0 }}>
-            {members.map(member => {
-              const isSelf = member.user_id === sessionUser?.id;
-              const canEditMember = userRole === "owner" && !isSelf && member.role !== "owner";
-              const shortId = `ID ${member.user_id.slice(0, 8)}…`;
-              const displayLabel = isSelf
-                ? `${selfDisplayName} (Você)`
-                : member.role === "owner"
-                ? `Proprietário · ${shortId}`
-                : `${ROLE_LABELS[member.role]} · ${shortId}`;
-              return (
-                <div className="sublist-row-stack" key={member.id}>
-                  <div className="sublist-row">
-                    <div className="sublist-main">
-                      <b title={member.user_id}>{displayLabel}</b>
-                      <small>
-                        Perfil: <b>{ROLE_LABELS[member.role]}</b> · Desde{" "}
-                        {new Date(member.created_at).toLocaleDateString("pt-BR")}
-                        {!isSelf ? ` · UUID: ${member.user_id}` : ""}
-                      </small>
-                    </div>
-                    {canEditMember ? (
-                      <div className="sublist-actions">
-                        <select
-                          className="compact-select"
-                          value={member.role}
-                          disabled={teamBusy}
-                          onChange={e =>
-                            void handleUpdateMemberRole(
-                              member,
-                              e.target.value as "manager" | "staff"
-                            )
-                          }
-                        >
-                          <option value="staff">Equipe</option>
-                          <option value="manager">Gerente</option>
-                        </select>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          aria-label="Remover membro"
-                          disabled={teamBusy}
-                          onClick={() =>
-                            setConfirmRemoveMemberId(prev =>
-                              prev === member.id ? null : member.id
-                            )
-                          }
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="role-badge">{ROLE_LABELS[member.role]}</span>
-                    )}
-                  </div>
-                  {confirmRemoveMemberId === member.id && (
-                    <div className="confirm-banner">
-                      <span>Remover este colaborador da equipe de {activeShopName}?</span>
-                      <div className="confirm-banner-actions">
-                        <button
-                          type="button"
-                          className="outline-btn"
-                          onClick={() => setConfirmRemoveMemberId(null)}
-                        >
-                          Cancelar
-                        </button>
-                        <button
-                          type="button"
-                          className="outline-btn danger-btn"
-                          disabled={teamBusy}
-                          onClick={() => void handleRemoveMember(member)}
-                        >
-                          <Trash2 size={13} /> Confirmar remoção
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-            {members.length === 0 && (
-              <div className="soft-note" style={{ marginTop: 0 }}>
-                <UsersRound size={15} /> Nenhum membro listado neste estabelecimento.
-              </div>
-            )}
           </div>
         </div>
       </>
@@ -3277,7 +2947,7 @@ export default function EncomendaApp() {
                   className="profile-menu-item"
                   onClick={() => navigateToPage("Configurações")}
                 >
-                  <Settings size={14} /> Configurações e equipe
+                  <Settings size={14} /> Configurações da loja
                 </button>
                 {establishments.length > 1 && (
                   <div className="profile-menu-stores">
@@ -3319,7 +2989,7 @@ export default function EncomendaApp() {
               <div className="avatar small">{brandInitials}</div>
               <div className="profile-meta">
                 <b>{activeShopName}</b>
-                <small>{userRole ? ROLE_LABELS[userRole] : "Gestão do ateliê"}</small>
+                <small>Gestão do ateliê</small>
               </div>
               <MoreHorizontal size={18} />
             </button>
@@ -3623,7 +3293,6 @@ export default function EncomendaApp() {
               customers={dbCustomers}
               establishmentId={establishmentId}
               userId={sessionUser.id}
-              userRole={userRole}
               onClose={() => setSelectedOrderId(null)}
               onUpdated={refreshWorkspaceData}
               onNotify={notify}
@@ -3650,7 +3319,6 @@ export default function EncomendaApp() {
       {productModalOpen && establishmentId && (
         <ProductInventoryModal
           establishmentId={establishmentId}
-          userRole={userRole}
           editingItem={editingProduct}
           onClose={() => {
             setProductModalOpen(false);
@@ -3668,14 +3336,10 @@ export default function EncomendaApp() {
           onClose={() => setStockMovementOpen(false)}
           onSaved={refreshWorkspaceData}
           onNotify={notify}
-          onOpenNewProduct={
-            canManageSettings
-              ? () => {
-                  setEditingProduct(null);
-                  setProductModalOpen(true);
-                }
-              : undefined
-          }
+          onOpenNewProduct={() => {
+            setEditingProduct(null);
+            setProductModalOpen(true);
+          }}
         />
       )}
 
@@ -3694,7 +3358,6 @@ export default function EncomendaApp() {
       {customerModalOpen && establishmentId && (
         <CustomerModal
           establishmentId={establishmentId}
-          userRole={userRole}
           editingCustomer={editingCustomer}
           customerOrders={
             editingCustomer

@@ -46,16 +46,14 @@ export async function createPayment(
     status?: PaymentStatus;
     notes?: string | null;
   },
-  role?: EstablishmentRole | null
+  _role?: EstablishmentRole | null
 ): Promise<ServiceResult<PaymentRecord | null>> {
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
   }
 
-  // Consistente com validate_payment_consistency() e payments_isolation_insert: staff só insere com status 'Pago'
-  const effectiveStatus: PaymentStatus =
-    role === "staff" ? "Pago" : payload.status ?? "Pago";
+  const effectiveStatus: PaymentStatus = payload.status ?? "Pago";
 
   const { data, error } = await client
     .from("payments")

@@ -205,7 +205,7 @@ export async function saveEstablishmentSettings(
     email?: string | null;
     seasonal_decor_enabled?: boolean;
   },
-  role?: EstablishmentRole | null
+  _role?: EstablishmentRole | null
 ): Promise<ServiceResult<EstablishmentSettingsRecord | null>> {
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
@@ -236,13 +236,10 @@ export async function saveEstablishmentSettings(
     };
   }
 
-  // Pela RLS, apenas owner pode atualizar a tabela establishments
-  if (role === "owner") {
-    await client
-      .from("establishments")
-      .update({ name: normalizedName })
-      .eq("id", establishmentId);
-  }
+  await client
+    .from("establishments")
+    .update({ name: normalizedName })
+    .eq("id", establishmentId);
 
   return { data };
 }

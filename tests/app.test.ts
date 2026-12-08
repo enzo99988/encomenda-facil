@@ -324,80 +324,66 @@ test("analytics: cálculos reais do Dashboard, Estoque e Relatórios", () => {
   assert.equal(isValidUuid("nao-eh-uuid"), false);
 });
 
-test("RBAC & isolamento: staff e tenant guards nos serviços", async () => {
+test("acesso unificado & isolamento: operações completas e tenant guards nos serviços", async () => {
   const spy = createSpySupabaseClient([{ id: "row-1", cost_price: 45, sale_price: 90 }]);
   setSupabaseClientForTest(spy.client);
 
   try {
-    // 1. Staff tentando inserir pagamento Pendente deve ser forçado a 'Pago'
+    // 1. Qualquer usuário pode inserir pagamento Pendente mantendo recorded_by e establishment_id
     await createPayment(
       "est-A",
-      "user-staff",
+      "user-1",
       { order_id: "ord-1", amount: 50, payment_method: "Pix", status: "Pendente" },
       "staff"
     );
-    const staffPayCall = spy.calls.at(-1)!;
-    assert.equal(staffPayCall.table, "payments");
-    assert.equal((staffPayCall.payload as Record<string, unknown>).status, "Pago");
-    assert.equal((staffPayCall.payload as Record<string, unknown>).recorded_by, "user-staff");
-    assert.equal((staffPayCall.payload as Record<string, unknown>).establishment_id, "est-A");
+    const payCall = spy.calls.at(-1)!;
+    assert.equal(payCall.table, "payments");
+    assert.equal((payCall.payload as Record<string, unknown>).status, "Pendente");
+    assert.equal((payCall.payload as Record<string, unknown>).recorded_by, "user-1");
+    assert.equal((payCall.payload as Record<string, unknown>).establishment_id, "est-A");
 
-    // 2. Owner pode inserir pagamento Pendente
-    await createPayment(
-      "est-A",
-      "user-owner",
-      { order_id: "ord-1", amount: 50, payment_method: "Pix", status: "Pendente" },
-      "owner"
-    );
-    assert.equal((spy.calls.at(-1)!.payload as Record<string, unknown>).status, "Pendente");
-
-    // 3. updateInventoryQuantity envia apenas quantity (compatível com protect_inventory_limits para staff)
+    // 2. updateInventoryQuantity envia apenas quantity com filtro de establishment_id
     await updateInventoryQuantity("est-A", "inv-1", 12);
     const invCall = spy.calls.at(-1)!;
     assert.deepEqual(invCall.payload, { quantity: 12 });
     assert.ok(invCall.filters.some(([op, col, val]) => op === "eq" && col === "establishment_id" && val === "est-A"));
 
-    // 4. Staff não envia amount nem total_cost ao atualizar pedido
+    // 3. updateOrder encaminha amount e total_cost sem bloqueio por cargo
     await updateOrder(
       "est-A",
       "ord-1",
-      { customer_name: "Ana", amount: 9999, total_cost: 1 },
+      { customer_name: "Ana", amount: 180, total_cost: 60 },
       "staff"
     );
     const ordCall = spy.calls.find(c => c.table === "orders" && c.op === "update")!;
-    assert.equal((ordCall.payload as Record<string, unknown>).amount, undefined);
-    assert.equal((ordCall.payload as Record<string, unknown>).total_cost, undefined);
+    assert.equal((ordCall.payload as Record<string, unknown>).amount, 180);
+    assert.equal((ordCall.payload as Record<string, unknown>).total_cost, 60);
     assert.ok(ordCall.filters.some(([, col, val]) => col === "establishment_id" && val === "est-A"));
 
-    // 5. Staff não envia unit_price nem unit_cost ao editar item
+    // 4. updateOrderItem encaminha unit_price e unit_cost sem bloqueio por cargo
     await updateOrderItem(
       "est-A",
       "item-1",
-      { quantity: 3, unit_price: 1, unit_cost: 0 },
+      { quantity: 3, unit_price: 42, unit_cost: 18 },
       "staff"
     );
     const itemCall = spy.calls.at(-1)!;
-    assert.equal((itemCall.payload as Record<string, unknown>).unit_price, undefined);
-    assert.equal((itemCall.payload as Record<string, unknown>).unit_cost, undefined);
+    assert.equal((itemCall.payload as Record<string, unknown>).unit_price, 42);
+    assert.equal((itemCall.payload as Record<string, unknown>).unit_cost, 18);
 
-    // 6. listProductsWithInventory para staff omite cost_price da seleção e zera o campo
-    const staffProdRes = await listProductsWithInventory("est-A", "staff");
-    const staffProdQuery = spy.calls.filter(c => c.table === "products" && c.op === "select").at(-1)!;
-    assert.equal(staffProdQuery.selectColumns?.includes("cost_price"), false);
-    assert.equal(staffProdRes.data[0]?.product.cost_price, 0);
+    // 5. listProductsWithInventory sempre retorna todos os campos incluindo cost_price
+    const prodRes = await listProductsWithInventory("est-A", "staff");
+    const prodQuery = spy.calls.filter(c => c.table === "products" && c.op === "select").at(-1)!;
+    assert.equal(prodQuery.selectColumns, "*");
+    assert.equal(prodRes.data[0]?.product.cost_price, 45);
 
-    // 7. Manager salva settings sem tentar atualizar tabela establishments; owner atualiza ambas
-    const callsBeforeManager = spy.calls.length;
-    await saveEstablishmentSettings("est-A", { shop_name: "Loja Teste" }, "manager");
-    const managerTables = spy.calls.slice(callsBeforeManager).map(c => c.table);
-    assert.deepEqual(managerTables, ["establishment_settings"]);
+    // 6. saveEstablishmentSettings atualiza establishment_settings e establishments
+    const callsBeforeSave = spy.calls.length;
+    await saveEstablishmentSettings("est-A", { shop_name: "Loja Teste" });
+    const updatedTables = spy.calls.slice(callsBeforeSave).map(c => c.table);
+    assert.deepEqual(updatedTables, ["establishment_settings", "establishments"]);
 
-    const callsBeforeOwner = spy.calls.length;
-    await saveEstablishmentSettings("est-A", { shop_name: "Loja Teste" }, "owner");
-    const ownerTables = spy.calls.slice(callsBeforeOwner).map(c => c.table);
-    assert.deepEqual(ownerTables, ["establishment_settings", "establishments"]);
-
-    // 8. Todos os listadores filtram estritamente por establishment_id
+    // 7. Todos os listadores filtram estritamente por establishment_id
     const startIdx = spy.calls.length;
     await Promise.all([
       listOrders("est-B"),
@@ -491,8 +477,8 @@ test("pedidos: pré-validação, rollback de staff, reabertura de entrega e prot
     setSupabaseClientForTest(undefined);
   }
 
-  // 2. Se order_items falhar para staff, não tenta delete bloqueado por RLS e não cria produção/entrega
-  const staffFailSpy = createSpySupabaseClient([], {
+  // 2. Se order_items falhar, executa rollback removendo o pedido recém-criado e não cria produção/entrega
+  const rollbackSpy = createSpySupabaseClient([], {
     seedByTable: {
       products: [{ id: "prod-1", active: true }],
       orders: [
@@ -510,9 +496,9 @@ test("pedidos: pré-validação, rollback de staff, reabertura de entrega e prot
       "order_items:insert": { message: "Erro simulado de item" }
     }
   });
-  setSupabaseClientForTest(staffFailSpy.client);
+  setSupabaseClientForTest(rollbackSpy.client);
   try {
-    const resStaffFail = await createOrder(
+    const resFail = await createOrder(
       "est-A",
       {
         customer_name: "Cliente Teste",
@@ -520,17 +506,16 @@ test("pedidos: pré-validação, rollback de staff, reabertura de entrega e prot
         delivery_date: "2026-12-10",
         amount: 100,
         items: [{ product_id: "prod-1", quantity: 1 }]
-      },
-      "staff"
+      }
     );
-    assert.equal(resStaffFail.data, null);
-    assert.ok(resStaffFail.error?.includes("EF-1005"));
+    assert.equal(resFail.data, null);
+    assert.ok(resFail.error?.includes("Erro simulado de item"));
     assert.equal(
-      staffFailSpy.calls.some(c => c.table === "orders" && c.op === "delete"),
-      false
+      rollbackSpy.calls.some(c => c.table === "orders" && c.op === "delete"),
+      true
     );
     assert.equal(
-      staffFailSpy.calls.some(c => c.table === "production_tasks" || c.table === "deliveries"),
+      rollbackSpy.calls.some(c => c.table === "production_tasks" || c.table === "deliveries"),
       false
     );
   } finally {
@@ -710,7 +695,7 @@ test("validações, relatórios dinâmicos, estoque min/max, entregas canceladas
     setSupabaseClientForTest(undefined);
   }
 
-  // 6. createOrder e updateOrderItem encaminham item notes e staff continua sem unit_price/unit_cost
+  // 6. createOrder e updateOrderItem encaminham item notes e unit_price sem bloqueio por cargo
   const itemNotesSpy = createSpySupabaseClient([], {
     seedByTable: {
       products: [{ id: "prod-1", active: true }],
@@ -738,28 +723,25 @@ test("validações, relatórios dinâmicos, estoque min/max, entregas canceladas
         item_summary: "1.5x Bolo Especial",
         delivery_date: "2026-12-20",
         amount: 0,
-        items: [{ product_id: "prod-1", quantity: 1.5, notes: "Sem lactose" }]
-      },
-      "staff"
+        items: [{ product_id: "prod-1", quantity: 1.5, unit_price: 75, notes: "Sem lactose" }]
+      }
     );
     const itemsInsertCall = itemNotesSpy.calls.find(c => c.table === "order_items" && c.op === "insert")!;
     const insertedItems = itemsInsertCall.payload as Array<Record<string, unknown>>;
     assert.equal(insertedItems[0].quantity, 1.5);
     assert.equal(insertedItems[0].notes, "Sem lactose");
-    assert.equal(insertedItems[0].unit_price, undefined);
-    assert.equal(insertedItems[0].unit_cost, undefined);
+    assert.equal(insertedItems[0].unit_price, 75);
 
     await updateOrderItem(
       "est-1",
       "item-notes",
-      { quantity: 2.25, unit_price: 99, notes: "Massa de chocolate" },
-      "staff"
+      { quantity: 2.25, unit_price: 99, notes: "Massa de chocolate" }
     );
     const itemUpdateCall = itemNotesSpy.calls.find(c => c.table === "order_items" && c.op === "update")!;
     const updPayload = itemUpdateCall.payload as Record<string, unknown>;
     assert.equal(updPayload.quantity, 2.25);
     assert.equal(updPayload.notes, "Massa de chocolate");
-    assert.equal(updPayload.unit_price, undefined);
+    assert.equal(updPayload.unit_price, 99);
   } finally {
     setSupabaseClientForTest(undefined);
   }

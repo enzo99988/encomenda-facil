@@ -183,13 +183,29 @@ export function StockMovementModal({
               </label>
             </div>
 
-            <div className="modal-actions">
-              <button type="button" className="outline-btn" onClick={onClose}>
-                Cancelar
-              </button>
-              <button type="submit" className="primary-btn" disabled={busy || !isAmountValid}>
-                <Check size={15} /> {busy ? "Salvando..." : "Atualizar estoque"}
-              </button>
+            <div className="modal-actions space-between">
+              {onOpenNewProduct ? (
+                <button
+                  type="button"
+                  className="outline-btn"
+                  onClick={() => {
+                    onClose();
+                    onOpenNewProduct();
+                  }}
+                >
+                  <Plus size={15} /> Novo produto / insumo
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="modal-actions-group">
+                <button type="button" className="outline-btn" onClick={onClose}>
+                  Cancelar
+                </button>
+                <button type="submit" className="primary-btn" disabled={busy || !isAmountValid}>
+                  <Check size={15} /> {busy ? "Salvando..." : "Atualizar estoque"}
+                </button>
+              </div>
             </div>
           </form>
         )}

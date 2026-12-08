@@ -12,29 +12,20 @@ export type ProductWithInventory = {
 
 export async function listProductsWithInventory(
   establishmentId: string,
-  role?: "owner" | "manager" | "staff" | null
+  _role?: "owner" | "manager" | "staff" | null
 ): Promise<ServiceResult<ProductWithInventory[]>> {
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: [], error: clientError };
   }
 
-  const productQuery =
-    role === "staff"
-      ? client
-          .from("products")
-          .select("id, establishment_id, name, category, unit, sale_price, active, created_at, updated_at")
-          .eq("establishment_id", establishmentId)
-          .order("name", { ascending: true })
-      : client
-          .from("products")
-          .select("*")
-          .eq("establishment_id", establishmentId)
-          .order("name", { ascending: true });
-
   const [{ data: productRows, error: prodError }, { data: stockRows, error: stockError }] =
     await Promise.all([
-      productQuery,
+      client
+        .from("products")
+        .select("*")
+        .eq("establishment_id", establishmentId)
+        .order("name", { ascending: true }),
       client.from("inventory_items").select("*").eq("establishment_id", establishmentId)
     ]);
 
@@ -53,7 +44,7 @@ export async function listProductsWithInventory(
   const combined: ProductWithInventory[] = (productRows ?? []).map(row => ({
     product: {
       ...row,
-      cost_price: role === "staff" ? 0 : "cost_price" in row ? Number(row.cost_price) : 0
+      cost_price: "cost_price" in row ? Number(row.cost_price) : 0
     },
     inventory: stockByProduct.get(row.id) ?? null
   }));

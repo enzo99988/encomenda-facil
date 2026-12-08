@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { ArrowUpRight, Check, Trash2, X } from "lucide-react";
-import type { CustomerRecord, EstablishmentRole, OrderRecord } from "../types/database";
+import type { CustomerRecord, OrderRecord } from "../types/database";
 import { isValidEmailFormat, isValidPhoneFormat } from "../lib/analytics";
 import { createCustomer, deleteCustomer, updateCustomer } from "../services";
 
@@ -16,7 +16,6 @@ function deriveInitials(name: string): string {
 
 export function CustomerModal({
   establishmentId,
-  userRole,
   editingCustomer,
   customerOrders = [],
   onOpenOrder,
@@ -25,7 +24,6 @@ export function CustomerModal({
   onNotify
 }: {
   establishmentId: string;
-  userRole: EstablishmentRole | null;
   editingCustomer: CustomerRecord | null;
   customerOrders?: OrderRecord[];
   onOpenOrder?: (orderId: string) => void;
@@ -33,7 +31,6 @@ export function CustomerModal({
   onSaved: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const isManagerOrOwner = userRole === "owner" || userRole === "manager";
   const isEditing = Boolean(editingCustomer);
 
   const [name, setName] = useState(editingCustomer?.name ?? "");
@@ -90,7 +87,7 @@ export function CustomerModal({
   };
 
   const handleDelete = async () => {
-    if (!editingCustomer || !isManagerOrOwner) return;
+    if (!editingCustomer) return;
     setBusy(true);
     try {
       const res = await deleteCustomer(establishmentId, editingCustomer.id);
@@ -220,7 +217,7 @@ export function CustomerModal({
             </label>
           )}
 
-          {confirmDelete && isEditing && isManagerOrOwner && (
+          {confirmDelete && isEditing && (
             <div className="confirm-banner">
               <span>
                 Excluir <b>{editingCustomer?.name}</b>? Os pedidos anteriores deste cliente serão mantidos sem vínculo.
@@ -247,7 +244,7 @@ export function CustomerModal({
           )}
 
           <div className="modal-actions space-between">
-            {isEditing && isManagerOrOwner ? (
+            {isEditing ? (
               <button
                 type="button"
                 className="outline-btn danger-btn"
