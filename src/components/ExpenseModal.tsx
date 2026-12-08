@@ -61,25 +61,20 @@ export function ExpenseModal({
       return;
     }
 
+    const payload = {
+      description: description.trim(),
+      category: category.trim(),
+      amount: val,
+      expense_date: expenseDate,
+      payment_method: paymentMethod || null,
+      notes: notes.trim() || null
+    };
+
     setBusy(true);
     try {
       const res = editingExpense
-        ? await updateExpense(establishmentId, editingExpense.id, {
-            description: description.trim(),
-            category: category.trim(),
-            amount: val,
-            expense_date: expenseDate,
-            payment_method: paymentMethod || null,
-            notes: notes.trim() || null
-          })
-        : await createExpense(establishmentId, userId, {
-            description: description.trim(),
-            category: category.trim(),
-            amount: val,
-            expense_date: expenseDate,
-            payment_method: paymentMethod || null,
-            notes: notes.trim() || null
-          });
+        ? await updateExpense(establishmentId, editingExpense.id, payload)
+        : await createExpense(establishmentId, userId, payload);
 
       if (res.error) {
         onNotify(res.error);

@@ -134,7 +134,7 @@ export function ProductInventoryModal({
     setBusy(true);
     try {
       if (!editingItem) {
-        const res = await createProductWithInventory(establishmentId, {
+        const createPayload = {
           name: name.trim(),
           category: category.trim(),
           unit: unit.trim() || "un.",
@@ -144,7 +144,8 @@ export function ProductInventoryModal({
           min_quantity: minNum,
           max_quantity: maxNum,
           active
-        });
+        };
+        const res = await createProductWithInventory(establishmentId, createPayload);
         if (res.error) {
           onNotify(res.error);
           return;
@@ -155,36 +156,34 @@ export function ProductInventoryModal({
         return;
       }
 
-      const prodRes = await updateProduct(establishmentId, editingItem.product.id, {
+      const prodPayload = {
         name: name.trim(),
         category: category.trim(),
         unit: unit.trim() || "un.",
         cost_price: costNum,
         sale_price: saleNum,
         active
-      });
+      };
+      const prodRes = await updateProduct(establishmentId, editingItem.product.id, prodPayload);
 
       if (prodRes.error) {
         onNotify(prodRes.error);
         return;
       }
 
+      const invPayload = {
+        quantity: qtyNum,
+        min_quantity: minNum,
+        max_quantity: maxNum
+      };
       if (editingItem.inventory) {
-        const invRes = await updateInventoryLimits(establishmentId, editingItem.inventory.id, {
-          quantity: qtyNum,
-          min_quantity: minNum,
-          max_quantity: maxNum
-        });
+        const invRes = await updateInventoryLimits(establishmentId, editingItem.inventory.id, invPayload);
         if (invRes.error) {
           onNotify(invRes.error);
           return;
         }
       } else {
-        const invRes = await ensureInventoryItem(establishmentId, editingItem.product.id, {
-          quantity: qtyNum,
-          min_quantity: minNum,
-          max_quantity: maxNum
-        });
+        const invRes = await ensureInventoryItem(establishmentId, editingItem.product.id, invPayload);
         if (invRes.error) {
           onNotify(invRes.error);
           return;

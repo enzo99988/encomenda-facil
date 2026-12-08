@@ -148,20 +148,16 @@ export function OrderDetailsModal({
     setBusy(true);
     try {
       const canEditDirectAmount = isManagerOrOwner && items.length === 0;
-      const res = await updateOrder(
-        establishmentId,
-        order.id,
-        {
-          customer_id: customerId || null,
-          customer_name: customerName.trim(),
-          item_summary: itemSummary.trim(),
-          delivery_date: deliveryDate,
-          delivery_time: deliveryTime || "10:00",
-          amount: canEditDirectAmount ? Math.max(0, Number(amount) || 0) : undefined,
-          notes: notes.trim() || null
-        },
-        userRole
-      );
+      const updatePayload = {
+        customer_id: customerId || null,
+        customer_name: customerName.trim(),
+        item_summary: itemSummary.trim(),
+        delivery_date: deliveryDate,
+        delivery_time: deliveryTime || "10:00",
+        amount: canEditDirectAmount ? Math.max(0, Number(amount) || 0) : undefined,
+        notes: notes.trim() || null
+      };
+      const res = await updateOrder(establishmentId, order.id, updatePayload, userRole);
 
       if (res.error) {
         onNotify(`Erro ao atualizar pedido: ${res.error}`);
@@ -221,21 +217,18 @@ export function OrderDetailsModal({
     const customPrice =
       isManagerOrOwner && newItemPrice.trim() !== "" ? Number(newItemPrice) : selected.sale_price;
 
+    const itemPayload = {
+      product_id: selected.id,
+      product_name: selected.name,
+      quantity: Number(qty.toFixed(3)),
+      unit_price: customPrice,
+      unit_cost: selected.cost_price,
+      notes: newItemNotes.trim() || null
+    };
+
     setBusy(true);
     try {
-      const res = await addOrderItem(
-        establishmentId,
-        order.id,
-        {
-          product_id: selected.id,
-          product_name: selected.name,
-          quantity: Number(qty.toFixed(3)),
-          unit_price: customPrice,
-          unit_cost: selected.cost_price,
-          notes: newItemNotes.trim() || null
-        },
-        userRole
-      );
+      const res = await addOrderItem(establishmentId, order.id, itemPayload, userRole);
 
       if (res.error) {
         onNotify(res.error);
@@ -306,12 +299,8 @@ export function OrderDetailsModal({
 
     setBusy(true);
     try {
-      const res = await updateOrderItem(
-        establishmentId,
-        item.id,
-        { quantity: nextQty, notes: item.notes },
-        userRole
-      );
+      const payload = { quantity: nextQty, notes: item.notes };
+      const res = await updateOrderItem(establishmentId, item.id, payload, userRole);
       if (res.error) {
         onNotify(res.error);
         return;
@@ -352,20 +341,17 @@ export function OrderDetailsModal({
       return;
     }
 
+    const paymentPayload = {
+      order_id: order.id,
+      amount: val,
+      payment_method: payMethod,
+      status: effectiveStatus,
+      notes: payNotes.trim() || null
+    };
+
     setBusy(true);
     try {
-      const res = await createPayment(
-        establishmentId,
-        userId,
-        {
-          order_id: order.id,
-          amount: val,
-          payment_method: payMethod,
-          status: effectiveStatus,
-          notes: payNotes.trim() || null
-        },
-        userRole
-      );
+      const res = await createPayment(establishmentId, userId, paymentPayload, userRole);
 
       if (res.error) {
         onNotify(res.error);

@@ -5,7 +5,7 @@ import {
   TrendingUp, ArrowUpRight, MoreHorizontal, Menu, X, CakeSlice, AlertTriangle,
   CheckCircle2, CircleDollarSign, ShoppingBag, CalendarCheck, Filter,
   Phone, Store, UserRound, Save, PackageCheck, Sparkles, LogOut, Lock, Trash2, Copy, UsersRound,
-  Pencil, Check
+  Pencil, Check, ArrowLeftRight
 } from "lucide-react";
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid,
@@ -92,6 +92,8 @@ import { DeliveryModal } from "./DeliveryModal";
 import { ProductInventoryModal } from "./ProductInventoryModal";
 import { CustomerModal } from "./CustomerModal";
 import { ExpenseModal } from "./ExpenseModal";
+import { StockMovementModal } from "./StockMovementModal";
+import { ProductionTaskModal } from "./ProductionTaskModal";
 
 type Page =
   | "Dashboard"
@@ -361,6 +363,10 @@ export default function EncomendaApp() {
   const [confirmRecoveryPassword, setConfirmRecoveryPassword] = useState("");
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState("");
+
+  const [stockMovementOpen, setStockMovementOpen] = useState(false);
+  const [productionTaskModalOpen, setProductionTaskModalOpen] = useState(false);
+  const [productionSyncBusy, setProductionSyncBusy] = useState(false);
 
   const loadedKeyRef = useRef<string | null>(null);
 
@@ -658,6 +664,7 @@ export default function EncomendaApp() {
     window.setTimeout(() => setToast(""), 2600);
   };
 
+
   const navigateToPage = (
     nextPage: Page,
     opts?: { stockFilter?: "Todos" | "alertas" | StockLevel }
@@ -734,10 +741,10 @@ export default function EncomendaApp() {
     targetStage: ProductionStage,
     task?: ProductionTaskRecord
   ) => {
-    if (!establishmentId || schemaMissing) return;
-
     const currentStage: ProductionStage = task?.stage ?? orderStatusToProductionStage(order.status);
     if (currentStage === targetStage) return;
+
+    if (!establishmentId || schemaMissing) return;
 
     if (task) {
       const res = await updateProductionStage(establishmentId, task.id, targetStage);
@@ -766,11 +773,38 @@ export default function EncomendaApp() {
     notify(`Pedido ${order.code} movido para: ${targetStage}.`);
   };
 
-  const advanceDeliveryRow = async (delivery: DeliveryRecord) => {
-    if (!establishmentId || schemaMissing) return;
-    if (delivery.status === "Entregue" || delivery.status === "Cancelada") return;
+  const syncPendingProductionTasks = async () => {
+    const existingOrderIds = new Set(productionTasks.map(t => t.order_id));
+    const missingOrders = orders.filter(o => !existingOrderIds.has(o.id));
+    if (missingOrders.length === 0) {
+      notify("Todos os pedidos já possuem tarefa na produção.");
+      return;
+    }
 
+    if (!establishmentId || schemaMissing) return;
+    setProductionSyncBusy(true);
+    try {
+      const results = await Promise.all(
+        missingOrders.map(ord => upsertProductionTaskForOrder(establishmentId, ord))
+      );
+      const firstErr = results.find(r => r.error)?.error;
+      if (firstErr) {
+        notify(`Erro ao sincronizar produção: ${firstErr}`);
+        return;
+      }
+      await refreshWorkspaceData();
+      notify(`${missingOrders.length} tarefa(s) sincronizada(s) na produção.`);
+    } finally {
+      setProductionSyncBusy(false);
+    }
+  };
+
+  const advanceDeliveryRow = async (delivery: DeliveryRecord) => {
+    if (delivery.status === "Entregue" || delivery.status === "Cancelada") return;
     const nextStatus: DeliveryStatus = delivery.status === "Agendada" ? "Em rota" : "Entregue";
+
+    if (!establishmentId || schemaMissing) return;
+
     const res = await updateDelivery(establishmentId, delivery.id, { status: nextStatus });
     if (res.error) {
       notify(`Erro ao atualizar entrega: ${res.error}`);
@@ -782,8 +816,9 @@ export default function EncomendaApp() {
   };
 
   const reopenDeliveryRow = async (delivery: DeliveryRecord) => {
-    if (!establishmentId || schemaMissing) return;
     if (delivery.status !== "Entregue" && delivery.status !== "Cancelada") return;
+
+    if (!establishmentId || schemaMissing) return;
 
     const res = await updateDelivery(establishmentId, delivery.id, { status: "Agendada" });
     if (res.error) {
@@ -851,6 +886,8 @@ export default function EncomendaApp() {
   };
 
   const openNewOrderModal = () => {
+    setMobileOpen(false);
+    setProfileMenuOpen(false);
     resetNewOrderForm();
     setNewOrderOpen(true);
   };
@@ -912,11 +949,6 @@ export default function EncomendaApp() {
       return;
     }
 
-    if (!establishmentId || schemaMissing) {
-      notify("Conecte sua conta e selecione um estabelecimento válido.");
-      return;
-    }
-
     const mappedItems: NewOrderItemInput[] = newOrderItems.map(entry => {
       const prod = dbProducts.find(p => p.product.id === entry.product_id)?.product;
       return {
@@ -930,6 +962,11 @@ export default function EncomendaApp() {
     });
 
     const amountVal = mappedItems.length > 0 ? newOrderComputedItemsTotal : Math.max(0, parsedAmount);
+
+    if (!establishmentId || schemaMissing) {
+      notify("Conecte sua conta e selecione um estabelecimento válido.");
+      return;
+    }
 
     setNewOrderBusy(true);
     try {
@@ -1009,11 +1046,12 @@ export default function EncomendaApp() {
   };
 
   const handleStepStockQuantity = async (item: ProductWithInventory, delta: number) => {
-    if (!establishmentId || !item.inventory) {
+    if (!item.inventory) {
       notify("Este produto ainda não possui registro de estoque.");
       return;
     }
     const nextQty = Math.max(0, Number((Number(item.inventory.quantity) + delta).toFixed(3)));
+    if (!establishmentId) return;
     const res = await updateInventoryQuantity(establishmentId, item.inventory.id, nextQty);
     if (res.error) {
       notify(`Erro ao ajustar estoque: ${res.error}`);
@@ -1024,13 +1062,14 @@ export default function EncomendaApp() {
   };
 
   const handleSaveInlineStock = async (item: ProductWithInventory) => {
-    if (!establishmentId || !item.inventory) return;
+    if (!item.inventory) return;
     const parsed = Number(editingStockQty.replace(",", "."));
     if (!Number.isFinite(parsed) || parsed < 0) {
       notify("Informe uma quantidade válida (zero ou maior).");
       return;
     }
     const normalized = Number(parsed.toFixed(3));
+    if (!establishmentId) return;
     setSavingStockId(item.product.id);
     try {
       const res = await updateInventoryQuantity(establishmentId, item.inventory.id, normalized);
@@ -1243,7 +1282,7 @@ export default function EncomendaApp() {
   const actionButton = (label: string, onClick: () => void, icon = Plus) => {
     const Icon = icon;
     return (
-      <button className="primary-btn" onClick={onClick}>
+      <button type="button" className="primary-btn" onClick={onClick}>
         <Icon size={16} />
         {label}
       </button>
@@ -1515,6 +1554,7 @@ export default function EncomendaApp() {
               return (
                 <button
                   key={status}
+                  type="button"
                   className={`status-chip ${statusFilter === status ? "active" : ""}`}
                   onClick={() => setStatusFilter(status)}
                 >
@@ -1584,6 +1624,8 @@ export default function EncomendaApp() {
           title="Entregas"
           subtitle="Visualize o que precisa sair da cozinha e quando."
           action={actionButton("Adicionar entrega", () => {
+            setMobileOpen(false);
+            setProfileMenuOpen(false);
             setEditingDelivery(null);
             setDeliveryModalOpen(true);
           })}
@@ -1727,110 +1769,190 @@ export default function EncomendaApp() {
       itemsByOrderId.set(item.order_id, list);
     }
 
-    const productionCards = orders
-      .filter(o => o.status !== "Entregue")
-      .map(order => {
-        const task = taskByOrderId.get(order.id);
-        const stage: ProductionStage = task?.stage ?? orderStatusToProductionStage(order.status);
-        return { order, task, stage, items: itemsByOrderId.get(order.id) ?? [] };
-      })
-      .filter(card => card.stage !== "Concluído");
+    const ordersMissingTask = orders.filter(o => !taskByOrderId.has(o.id));
+
+    const productionCards = orders.map(order => {
+      const task = taskByOrderId.get(order.id);
+      const stage: ProductionStage = task?.stage ?? orderStatusToProductionStage(order.status);
+      return { order, task, stage, items: itemsByOrderId.get(order.id) ?? [] };
+    });
 
     const stages: { name: ProductionStage; items: typeof productionCards }[] = [
-      { name: "A preparar", items: productionCards.filter(c => c.stage === "A preparar") },
-      { name: "Em produção", items: productionCards.filter(c => c.stage === "Em produção") },
-      { name: "Prontos", items: productionCards.filter(c => c.stage === "Prontos") }
+      {
+        name: "A preparar",
+        items: productionCards.filter(c => c.stage === "A preparar")
+      },
+      {
+        name: "Em produção",
+        items: productionCards.filter(c => c.stage === "Em produção")
+      },
+      {
+        name: "Prontos",
+        items: productionCards.filter(c => c.stage === "Prontos")
+      },
+      {
+        name: "Concluído",
+        items: productionCards
+          .filter(c => c.stage === "Concluído")
+          .sort((a, b) => b.order.delivery_date.localeCompare(a.order.delivery_date))
+      }
     ];
 
     return (
       <>
-        <SectionTitle title="Produção" subtitle="Organize as etapas de preparo sem perder nenhum prazo." />
+        <SectionTitle
+          title="Produção"
+          subtitle="Organize as etapas de preparo sem perder nenhum prazo."
+          action={
+            <div className="section-actions">
+              <button
+                type="button"
+                className="outline-btn"
+                onClick={() => {
+                  setMobileOpen(false);
+                  setProfileMenuOpen(false);
+                  setProductionTaskModalOpen(true);
+                }}
+              >
+                <ChefHat size={15} /> Adicionar à produção
+              </button>
+              {actionButton("Novo pedido", openNewOrderModal)}
+            </div>
+          }
+        />
         <div className="production-intro">
           <ChefHat size={21} />
           <span>Fluxo de produção</span>
           <small>Atualize o status conforme cada encomenda avança ou retorna de etapa.</small>
         </div>
-        <div className="kanban">
-          {stages.map((stage, i) => (
-            <div className="kanban-col" key={stage.name}>
-              <div className="kanban-head">
-                <b>{stage.name}</b>
-                <span>{stage.items.length}</span>
-              </div>
-              {stage.items.map(({ order, task, items }) => {
-                const prevStage: ProductionStage | null =
-                  i === 1 ? "A preparar" : i === 2 ? "Em produção" : null;
-                const nextStage: ProductionStage =
-                  i === 0 ? "Em produção" : i === 1 ? "Prontos" : "Concluído";
-                const cardNote = order.notes?.trim() || task?.notes?.trim() || "";
+        {ordersMissingTask.length > 0 && (
+          <div className="soft-note" style={{ marginTop: 0, marginBottom: "15px", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+              <ChefHat size={15} /> Há {ordersMissingTask.length} pedido(s) ainda sem tarefa dedicada na fila de produção.
+            </span>
+            <button
+              type="button"
+              className="select-btn"
+              disabled={productionSyncBusy}
+              onClick={() => void syncPendingProductionTasks()}
+            >
+              {productionSyncBusy ? "Gerando..." : `Gerar tarefas dos pedidos (${ordersMissingTask.length})`}
+            </button>
+          </div>
+        )}
+        {orders.length === 0 ? (
+          <div className="card" style={{ padding: "24px" }}>
+            <div className="soft-note" style={{ marginTop: 0, justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                <ChefHat size={15} /> Nenhum pedido cadastrado para exibir na fila da cozinha. Crie uma encomenda ou adicione um pedido à produção.
+              </span>
+              <button type="button" className="primary-btn" onClick={openNewOrderModal}>
+                <Plus size={15} /> Novo pedido
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="kanban">
+            {stages.map((stage, i) => (
+              <div className="kanban-col" key={stage.name}>
+                <div className="kanban-head">
+                  <b>{stage.name}</b>
+                  <span>{stage.items.length}</span>
+                </div>
+                {stage.items.map(({ order, task, items }) => {
+                  const prevStage: ProductionStage | null =
+                    i === 1
+                      ? "A preparar"
+                      : i === 2
+                      ? "Em produção"
+                      : i === 3
+                      ? "Prontos"
+                      : null;
+                  const nextStage: ProductionStage | null =
+                    i === 0
+                      ? "Em produção"
+                      : i === 1
+                      ? "Prontos"
+                      : i === 2
+                      ? "Concluído"
+                      : null;
+                  const cardNote = order.notes?.trim() || task?.notes?.trim() || "";
 
-                return (
-                  <div className="production-card card" key={order.id}>
-                    <div className="production-card-top">
-                      <span>{order.code}</span>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={`Ver detalhes de ${order.code}`}
-                        onClick={() => setSelectedOrderId(order.id)}
-                      >
-                        <MoreHorizontal size={17} />
-                      </button>
-                    </div>
-                    <h3>{order.item_summary}</h3>
-                    <p>{order.customer_name}</p>
-                    {items.length > 0 && (
-                      <ul className="production-items-list">
-                        {items.map(it => (
-                          <li key={it.id}>
-                            <span>
-                              <b>{it.quantity}×</b> {it.product_name}
-                            </span>
-                            {it.notes && <small>Obs.: {it.notes}</small>}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {cardNote && (
-                      <div className="production-note">
-                        <small>Obs.: {cardNote}</small>
-                      </div>
-                    )}
-                    <div className="production-meta">
-                      <span>
-                        <CalendarDays size={13} />
-                        {dateBR(task?.scheduled_date ?? order.delivery_date)}
-                      </span>
-                      <span>
-                        <Clock3 size={13} />
-                        {(task?.scheduled_time ?? order.delivery_time).slice(0, 5)}
-                      </span>
-                    </div>
-                    <div className="production-actions">
-                      {prevStage && (
+                  return (
+                    <div className="production-card card" key={order.id}>
+                      <div className="production-card-top">
+                        <span>{order.code}</span>
                         <button
                           type="button"
-                          className="outline-btn compact-btn"
-                          onClick={() => void moveProductionCard(order, prevStage, task)}
+                          className="icon-btn"
+                          aria-label={`Ver detalhes de ${order.code}`}
+                          onClick={() => setSelectedOrderId(order.id)}
                         >
-                          Voltar
+                          <MoreHorizontal size={17} />
                         </button>
+                      </div>
+                      <h3>{order.item_summary}</h3>
+                      <p>{order.customer_name}</p>
+                      {items.length > 0 && (
+                        <ul className="production-items-list">
+                          {items.map(it => (
+                            <li key={it.id}>
+                              <span>
+                                <b>{it.quantity}×</b> {it.product_name}
+                              </span>
+                              {it.notes && <small>Obs.: {it.notes}</small>}
+                            </li>
+                          ))}
+                        </ul>
                       )}
-                      <button
-                        type="button"
-                        className="advance-btn"
-                        onClick={() => void moveProductionCard(order, nextStage, task)}
-                      >
-                        {i === 0 ? "Iniciar preparo" : i === 1 ? "Marcar como pronto" : "Concluir pedido"}{" "}
-                        <ArrowUpRight size={14} />
-                      </button>
+                      {cardNote && (
+                        <div className="production-note">
+                          <small>Obs.: {cardNote}</small>
+                        </div>
+                      )}
+                      <div className="production-meta">
+                        <span>
+                          <CalendarDays size={13} />
+                          {dateBR(task?.scheduled_date ?? order.delivery_date)}
+                        </span>
+                        <span>
+                          <Clock3 size={13} />
+                          {(task?.scheduled_time ?? order.delivery_time).slice(0, 5)}
+                        </span>
+                      </div>
+                      <div className="production-actions">
+                        {prevStage && (
+                          <button
+                            type="button"
+                            className="outline-btn compact-btn"
+                            onClick={() => void moveProductionCard(order, prevStage, task)}
+                          >
+                            Voltar
+                          </button>
+                        )}
+                        {nextStage && (
+                          <button
+                            type="button"
+                            className="advance-btn"
+                            onClick={() => void moveProductionCard(order, nextStage, task)}
+                          >
+                            {i === 0 ? "Iniciar preparo" : i === 1 ? "Marcar como pronto" : "Concluir pedido"}{" "}
+                            <ArrowUpRight size={14} />
+                          </button>
+                        )}
+                      </div>
                     </div>
+                  );
+                })}
+                {stage.items.length === 0 && (
+                  <div className="soft-note" style={{ marginTop: 0 }}>
+                    Sem encomendas nesta etapa.
                   </div>
-                );
-              })}
-            </div>
-          ))}
-        </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </>
     );
   };
@@ -1896,12 +2018,26 @@ export default function EncomendaApp() {
           title="Produtos e estoque"
           subtitle="Controle seus produtos, insumos, limites e materiais."
           action={
-            canManageSettings
-              ? actionButton("Adicionar produto", () => {
+            <div className="section-actions">
+              <button
+                type="button"
+                className="outline-btn"
+                onClick={() => {
+                  setMobileOpen(false);
+                  setProfileMenuOpen(false);
+                  setStockMovementOpen(true);
+                }}
+              >
+                <ArrowLeftRight size={15} /> Atualizar estoque
+              </button>
+              {canManageSettings &&
+                actionButton("Adicionar produto", () => {
+                  setMobileOpen(false);
+                  setProfileMenuOpen(false);
                   setEditingProduct(null);
                   setProductModalOpen(true);
-                })
-              : undefined
+                })}
+            </div>
           }
         />
         <div className="inventory-summary">
@@ -1991,9 +2127,11 @@ export default function EncomendaApp() {
                     <Package size={20} />
                   </span>
                   <button
+                    type="button"
                     className="icon-btn"
                     aria-label={`Editar ${p.name}`}
                     onClick={() => {
+                      setMobileOpen(false);
                       setEditingProduct(item);
                       setProductModalOpen(true);
                     }}
@@ -2114,6 +2252,7 @@ export default function EncomendaApp() {
                   type="button"
                   className="primary-btn"
                   onClick={() => {
+                    setMobileOpen(false);
                     setEditingProduct(null);
                     setProductModalOpen(true);
                   }}
@@ -2139,6 +2278,8 @@ export default function EncomendaApp() {
           title="Clientes"
           subtitle="Seus clientes e o histórico automático de compras."
           action={actionButton("Adicionar cliente", () => {
+            setMobileOpen(false);
+            setProfileMenuOpen(false);
             setEditingCustomer(null);
             setCustomerModalOpen(true);
           })}
@@ -2162,9 +2303,11 @@ export default function EncomendaApp() {
                   {c.initials}
                 </div>
                 <button
+                  type="button"
                   className="icon-btn"
                   aria-label={`Editar cliente ${c.name}`}
                   onClick={() => {
+                    setMobileOpen(false);
                     setEditingCustomer(c);
                     setCustomerModalOpen(true);
                   }}
@@ -2193,8 +2336,26 @@ export default function EncomendaApp() {
         </div>
         {filteredCustomers.length === 0 && (
           <div className="card" style={{ padding: "24px", marginTop: "14px" }}>
-            <div className="soft-note" style={{ marginTop: 0 }}>
-              <Users size={15} /> Nenhum cliente encontrado.
+            <div className="soft-note" style={{ marginTop: 0, justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                <Users size={15} />{" "}
+                {dbCustomers.length === 0
+                  ? "Nenhum cliente cadastrado ainda."
+                  : "Nenhum cliente encontrado para a pesquisa."}
+              </span>
+              {dbCustomers.length === 0 && (
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    setEditingCustomer(null);
+                    setCustomerModalOpen(true);
+                  }}
+                >
+                  <Plus size={15} /> Adicionar cliente
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -2233,6 +2394,7 @@ export default function EncomendaApp() {
           }
           action={
             <button
+              type="button"
               className="outline-btn"
               onClick={() => setReportPeriod(nextPeriod)}
             >
@@ -2612,7 +2774,7 @@ export default function EncomendaApp() {
               </span>
               <div>
                 <h3>Conta e acesso</h3>
-                <p>Sessão autenticada e permissões no estabelecimento.</p>
+                <p>Sessão autenticada e permissões do estabelecimento.</p>
               </div>
             </div>
 
@@ -2651,22 +2813,22 @@ export default function EncomendaApp() {
               </div>
             )}
 
-            {sessionUser && (
-              <div className="auth-actions" style={{ marginTop: "16px" }}>
-                {schemaMissing && (
-                  <button
-                    className="primary-btn"
-                    type="button"
-                    onClick={() => void loadSupabaseWorkspace(sessionUser, establishmentId ?? undefined)}
-                  >
-                    Verificar tabelas novamente
-                  </button>
-                )}
+            <div className="auth-actions" style={{ marginTop: "16px" }}>
+              {schemaMissing && sessionUser && (
+                <button
+                  className="primary-btn"
+                  type="button"
+                  onClick={() => void loadSupabaseWorkspace(sessionUser, establishmentId ?? undefined)}
+                >
+                  Verificar tabelas novamente
+                </button>
+              )}
+              {sessionUser && (
                 <button className="outline-btn" type="button" onClick={handleSignOut}>
                   <LogOut size={15} /> Sair da conta
                 </button>
-              </div>
-            )}
+              )}
+            </div>
 
             <div className="soft-note">
               <Settings size={15} />
@@ -3057,7 +3219,7 @@ export default function EncomendaApp() {
     );
   }
 
-  const effectiveStockAlertsCount =
+  const stockAlertsCount =
     inventoryAlerts.length > 0
       ? inventoryAlerts.length
       : dbProducts.filter(p => p.inventory && p.inventory.level !== "ok").length;
@@ -3073,7 +3235,7 @@ export default function EncomendaApp() {
             {renderBrandTitle()}
             <small>GESTÃO PARA CONFEITARIAS</small>
           </div>
-          <button className="mobile-close" onClick={() => setMobileOpen(false)} aria-label="Fechar menu">
+          <button type="button" className="mobile-close" onClick={() => setMobileOpen(false)} aria-label="Fechar menu">
             <X size={18} />
           </button>
         </div>
@@ -3083,6 +3245,7 @@ export default function EncomendaApp() {
           {nav.map(({ name, icon: Icon }) => (
             <button
               key={name}
+              type="button"
               className={`nav-item ${page === name ? "active" : ""}`}
               onClick={() => navigateToPage(name)}
             >
@@ -3132,16 +3295,18 @@ export default function EncomendaApp() {
                     ))}
                   </div>
                 )}
-                <button
-                  type="button"
-                  className="profile-menu-item danger"
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    void handleSignOut();
-                  }}
-                >
-                  <LogOut size={14} /> Sair da conta
-                </button>
+                {sessionUser && (
+                  <button
+                    type="button"
+                    className="profile-menu-item danger"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      void handleSignOut();
+                    }}
+                  >
+                    <LogOut size={14} /> Sair da conta
+                  </button>
+                )}
               </div>
             )}
             <button
@@ -3166,7 +3331,7 @@ export default function EncomendaApp() {
 
       <main className={`main-area ${isWarmSurface ? "surface-warm" : ""}`}>
         <header className="topbar">
-          <button className="mobile-menu" onClick={() => setMobileOpen(true)} aria-label="Abrir menu">
+          <button type="button" className="mobile-menu" onClick={() => setMobileOpen(true)} aria-label="Abrir menu">
             <Menu size={21} />
           </button>
           <div className="breadcrumb">
@@ -3182,21 +3347,21 @@ export default function EncomendaApp() {
               type="button"
               className="notification"
               onClick={() => {
-                if (effectiveStockAlertsCount > 0) {
+                if (stockAlertsCount > 0) {
                   navigateToPage("Produtos e estoque", { stockFilter: "alertas" });
-                  notify(`Exibindo ${effectiveStockAlertsCount} alerta(s) de estoque.`);
+                  notify(`Exibindo ${stockAlertsCount} alerta(s) de estoque.`);
                 } else {
                   notify("Nenhum alerta de estoque no momento.");
                 }
               }}
               aria-label={
-                effectiveStockAlertsCount > 0
-                  ? `${effectiveStockAlertsCount} alerta(s) de estoque`
+                stockAlertsCount > 0
+                  ? `${stockAlertsCount} alerta(s) de estoque`
                   : "Sem alertas de estoque"
               }
             >
               <Bell size={18} />
-              {effectiveStockAlertsCount > 0 && <i />}
+              {stockAlertsCount > 0 && <i />}
             </button>
             <button
               type="button"
@@ -3232,7 +3397,7 @@ export default function EncomendaApp() {
                 <h2>Novo pedido</h2>
                 <p>Registre a encomenda e vincule cliente ou itens do catálogo.</p>
               </div>
-              <button className="icon-btn" onClick={closeNewOrderModal} aria-label="Fechar modal">
+              <button type="button" className="icon-btn" onClick={closeNewOrderModal} aria-label="Fechar modal">
                 <X size={19} />
               </button>
             </div>
@@ -3445,7 +3610,7 @@ export default function EncomendaApp() {
 
       {selectedOrderId &&
         establishmentId &&
-        sessionUser &&
+        sessionUser?.id &&
         (() => {
           const activeOrder = orders.find(o => o.id === selectedOrderId);
           if (!activeOrder) return null;
@@ -3470,7 +3635,9 @@ export default function EncomendaApp() {
         <DeliveryModal
           establishmentId={establishmentId}
           orders={orders}
+          existingDeliveries={deliveries}
           editingDelivery={editingDelivery}
+          onOpenNewOrder={openNewOrderModal}
           onClose={() => {
             setDeliveryModalOpen(false);
             setEditingDelivery(null);
@@ -3491,6 +3658,36 @@ export default function EncomendaApp() {
           }}
           onSaved={refreshWorkspaceData}
           onNotify={notify}
+        />
+      )}
+
+      {stockMovementOpen && establishmentId && (
+        <StockMovementModal
+          establishmentId={establishmentId}
+          products={dbProducts}
+          onClose={() => setStockMovementOpen(false)}
+          onSaved={refreshWorkspaceData}
+          onNotify={notify}
+          onOpenNewProduct={
+            canManageSettings
+              ? () => {
+                  setEditingProduct(null);
+                  setProductModalOpen(true);
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {productionTaskModalOpen && establishmentId && (
+        <ProductionTaskModal
+          establishmentId={establishmentId}
+          orders={orders}
+          tasks={productionTasks}
+          onClose={() => setProductionTaskModalOpen(false)}
+          onSaved={refreshWorkspaceData}
+          onNotify={notify}
+          onOpenNewOrder={openNewOrderModal}
         />
       )}
 
@@ -3520,7 +3717,7 @@ export default function EncomendaApp() {
         />
       )}
 
-      {expenseModalOpen && establishmentId && sessionUser && (
+      {expenseModalOpen && establishmentId && sessionUser?.id && (
         <ExpenseModal
           establishmentId={establishmentId}
           userId={sessionUser.id}

@@ -62,24 +62,19 @@ export function CustomerModal({
     }
 
     const effectiveInitials = (initials.trim() || deriveInitials(name)).slice(0, 3).toUpperCase();
+    const payload = {
+      name: name.trim(),
+      initials: effectiveInitials,
+      phone: phone.trim() || null,
+      email: email.trim() || null,
+      since_label: sinceLabel.trim() || null
+    };
 
     setBusy(true);
     try {
       const res = editingCustomer
-        ? await updateCustomer(establishmentId, editingCustomer.id, {
-            name: name.trim(),
-            initials: effectiveInitials,
-            phone: phone.trim() || null,
-            email: email.trim() || null,
-            since_label: sinceLabel.trim() || null
-          })
-        : await createCustomer(establishmentId, {
-            name: name.trim(),
-            initials: effectiveInitials,
-            phone: phone.trim() || null,
-            email: email.trim() || null,
-            since_label: sinceLabel.trim() || null
-          });
+        ? await updateCustomer(establishmentId, editingCustomer.id, payload)
+        : await createCustomer(establishmentId, payload);
 
       if (res.error) {
         onNotify(res.error);

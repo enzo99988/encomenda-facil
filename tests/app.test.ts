@@ -16,6 +16,11 @@ import {
   isValidUuid
 } from "../src/lib/analytics";
 import {
+  resolveTargetDemoEstablishment,
+  seedDemoEstablishmentData,
+  TARGET_DEMO_ACCOUNT_EMAIL
+} from "../scripts/seedDemoAccountLib";
+import {
   createOrder,
   createPayment,
   createProductWithInventory,
@@ -820,3 +825,345 @@ test("Supabase RLS anônimo: nenhuma tabela privada expõe dados sem sessão aut
   });
   assert.ok(rpcError, "RPC get_establishment_role não deveria ser executável pelo perfil anon");
 });
+
+function createStatefulSupabaseClient(options: {
+  authUsers?: Array<{ id: string; email: string }>;
+  establishments?: Array<Record<string, unknown>>;
+  members?: Array<Record<string, unknown>>;
+}) {
+  let seq = 1;
+  const nextId = (prefix: string) => `${prefix}-${seq++}`;
+  const tables: Record<string, Array<Record<string, unknown>>> = {
+    establishments: [...(options.establishments ?? [])],
+    establishment_members: [...(options.members ?? [])],
+    customers: [],
+    products: [],
+    inventory_items: [],
+    orders: [],
+    order_items: [],
+    payments: [],
+    production_tasks: [],
+    deliveries: [],
+    expenses: []
+  };
+  const mutations: Array<{ table: string; op: string; payload: unknown }> = [];
+
+  function computeLevel(qty: number, min: number, max: number | null): string {
+    if (qty <= 0 || (min > 0 && qty <= min * 0.5)) return "critical";
+    if (qty <= min) return "low";
+    if (max !== null && max > 0 && qty > max) return "overstock";
+    return "ok";
+  }
+
+  function applyFilters(rows: Array<Record<string, unknown>>, filters: Array<[string, string, unknown]>) {
+    return rows.filter(row =>
+      filters.every(([op, col, val]) => (op === "eq" ? row[col] === val : row[col] !== val))
+    );
+  }
+
+  const client = {
+    from(table: string) {
+      let op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
+      let payload: unknown = null;
+      let upsertOnConflict = "id";
+      const filters: Array<[string, string, unknown]> = [];
+      let rowLimit: number | null = null;
+
+      const execute = (): { data: unknown; error: null } => {
+        const list = (tables[table] ??= []);
+
+        if (op === "select") {
+          const matched = applyFilters(list, filters).map(r => ({ ...r }));
+          return { data: rowLimit !== null ? matched.slice(0, rowLimit) : matched, error: null };
+        }
+
+        if (op === "insert") {
+          const items = Array.isArray(payload) ? payload : [payload];
+          const inserted = items.map(raw => {
+            const row = { ...(raw as Record<string, unknown>) };
+            if (!row.id) row.id = nextId(table.slice(0, 4));
+            if (table === "inventory_items") {
+              row.level = computeLevel(
+                Number(row.quantity ?? 0),
+                Number(row.min_quantity ?? 0),
+                row.max_quantity === null || row.max_quantity === undefined ? null : Number(row.max_quantity)
+              );
+            }
+            if (table === "orders") {
+              row.paid_amount ??= 0;
+              row.total_cost ??= 0;
+              row.payment_status ??= "Pendente";
+              row.pending_amount = Number(row.amount ?? 0);
+            }
+            if (table === "order_items") {
+              const prod = tables.products.find(p => p.id === row.product_id);
+              const unitPrice = Number(row.unit_price ?? prod?.sale_price ?? 0);
+              const unitCost = Number(row.unit_cost ?? prod?.cost_price ?? 0);
+              const qty = Number(row.quantity ?? 1);
+              row.unit_price = unitPrice;
+              row.unit_cost = unitCost;
+              row.subtotal = Math.round(qty * unitPrice * 100) / 100;
+              row.total_cost = Math.round(qty * unitCost * 100) / 100;
+            }
+            list.push(row);
+
+            if (table === "order_items") {
+              const ord = tables.orders.find(o => o.id === row.order_id);
+              if (ord) {
+                const ordItems = tables.order_items.filter(i => i.order_id === ord.id);
+                ord.amount = ordItems.reduce((s, i) => s + Number(i.subtotal ?? 0), 0);
+                ord.total_cost = ordItems.reduce((s, i) => s + Number(i.total_cost ?? 0), 0);
+              }
+            }
+            if (table === "payments" && row.status === "Pago") {
+              const ord = tables.orders.find(o => o.id === row.order_id);
+              if (ord) {
+                const paid = tables.payments
+                  .filter(p => p.order_id === ord.id && p.status === "Pago")
+                  .reduce((s, p) => s + Number(p.amount ?? 0), 0);
+                ord.paid_amount = paid;
+                ord.payment_status = paid >= Number(ord.amount ?? 0) ? "Pago" : paid > 0 ? "Parcial" : "Pendente";
+              }
+            }
+            return { ...row };
+          });
+          mutations.push({ table, op, payload });
+          return { data: Array.isArray(payload) ? inserted : inserted[0], error: null };
+        }
+
+        if (op === "upsert") {
+          const items = Array.isArray(payload) ? payload : [payload];
+          const upserted = items.map(raw => {
+            const row = { ...(raw as Record<string, unknown>) };
+            const conflictVal = row[upsertOnConflict];
+            const idx = conflictVal ? list.findIndex(item => item[upsertOnConflict] === conflictVal) : -1;
+            if (idx >= 0) {
+              list[idx] = { ...list[idx], ...row };
+              return { ...list[idx] };
+            }
+            if (!row.id) row.id = nextId(table.slice(0, 4));
+            list.push(row);
+            return { ...row };
+          });
+          mutations.push({ table, op, payload });
+          return { data: Array.isArray(payload) ? upserted : upserted[0], error: null };
+        }
+
+        if (op === "update") {
+          const patch = payload as Record<string, unknown>;
+          const updated: Array<Record<string, unknown>> = [];
+          for (let i = 0; i < list.length; i += 1) {
+            if (applyFilters([list[i]], filters).length === 1) {
+              list[i] = { ...list[i], ...patch };
+              updated.push({ ...list[i] });
+            }
+          }
+          mutations.push({ table, op, payload });
+          return { data: updated, error: null };
+        }
+
+        mutations.push({ table, op, payload });
+        return { data: [], error: null };
+      };
+
+      const builder: Record<string, unknown> = {
+        select() {
+          return builder;
+        },
+        insert(p: unknown) {
+          op = "insert";
+          payload = p;
+          return builder;
+        },
+        update(p: unknown) {
+          op = "update";
+          payload = p;
+          return builder;
+        },
+        upsert(p: unknown, opts?: { onConflict?: string }) {
+          op = "upsert";
+          payload = p;
+          if (opts?.onConflict) upsertOnConflict = opts.onConflict;
+          return builder;
+        },
+        delete() {
+          op = "delete";
+          return builder;
+        },
+        eq(col: string, val: unknown) {
+          filters.push(["eq", col, val]);
+          return builder;
+        },
+        neq(col: string, val: unknown) {
+          filters.push(["neq", col, val]);
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        limit(n: number) {
+          rowLimit = n;
+          return builder;
+        },
+        single() {
+          const res = execute();
+          const row = Array.isArray(res.data) ? res.data[0] ?? null : res.data;
+          return Promise.resolve({ data: row, error: null });
+        },
+        maybeSingle() {
+          const res = execute();
+          const row = Array.isArray(res.data) ? res.data[0] ?? null : res.data;
+          return Promise.resolve({ data: row, error: null });
+        },
+        then(resolve: (val: { data: unknown; error: null }) => unknown) {
+          return Promise.resolve(execute()).then(resolve);
+        }
+      };
+
+      return builder;
+    },
+    auth: {
+      admin: {
+        async listUsers() {
+          return {
+            data: { users: options.authUsers ?? [] },
+            error: null
+          };
+        }
+      }
+    }
+  };
+
+  return { client: client as unknown as SupabaseClient<Database>, tables, mutations };
+}
+
+test("Conta de demonstração (enzorvalerio9@gmail.com): resolução estrita, população coerente e idempotência", async () => {
+  // 1. Não confunde enzorvalerio9@gmail.com com outro e-mail parecido e nunca cria usuário/loja inexistente
+  const wrongEmailDb = createStatefulSupabaseClient({
+    authUsers: [{ id: "user-other", email: "enzovalerio9@gmail.com" }],
+    establishments: [{ id: "est-other", name: "Outra Loja", owner_id: "user-other" }]
+  });
+  const missingUserRes = await resolveTargetDemoEstablishment(wrongEmailDb.client, TARGET_DEMO_ACCOUNT_EMAIL);
+  assert.equal(missingUserRes.data, null);
+  assert.ok(missingUserRes.error?.includes("enzorvalerio9@gmail.com"));
+  assert.equal(wrongEmailDb.mutations.length, 0);
+  assert.equal(wrongEmailDb.tables.establishments.length, 1);
+
+  // 2. Aborta se o usuário existir sem estabelecimento cadastrado (sem criar nova loja)
+  const noStoreDb = createStatefulSupabaseClient({
+    authUsers: [{ id: "user-demo", email: "enzorvalerio9@gmail.com" }],
+    establishments: []
+  });
+  const missingStoreRes = await resolveTargetDemoEstablishment(noStoreDb.client);
+  assert.equal(missingStoreRes.data, null);
+  assert.ok(missingStoreRes.error?.includes("Nenhum estabelecimento existente"));
+  assert.equal(noStoreDb.mutations.length, 0);
+
+  // 3. Resolve usuário e estabelecimento existentes e popula todos os módulos com isolamento e idempotência
+  const demoDb = createStatefulSupabaseClient({
+    authUsers: [
+      { id: "user-other", email: "outra.conta@confeitaria.com" },
+      { id: "user-demo", email: "enzorvalerio9@gmail.com" }
+    ],
+    establishments: [
+      { id: "est-other", name: "Confeitaria Principal", owner_id: "user-other" },
+      { id: "est-demo", name: "Ateliê Demo", owner_id: "user-demo" }
+    ]
+  });
+
+  const resolved = await resolveTargetDemoEstablishment(demoDb.client);
+  assert.equal(resolved.error, undefined);
+  assert.equal(resolved.data?.userId, "user-demo");
+  assert.equal(resolved.data?.establishmentId, "est-demo");
+
+  const refDate = new Date(2026, 11, 15, 10, 0, 0);
+  const firstRun = await seedDemoEstablishmentData(
+    demoDb.client,
+    resolved.data!.establishmentId,
+    resolved.data!.userId,
+    refDate
+  );
+
+  assert.equal(firstRun.warnings.length, 0);
+  assert.equal(firstRun.customersCreated, 6);
+  assert.equal(firstRun.productsCreated, 8);
+  assert.equal(firstRun.ordersCreated, 10);
+  assert.equal(firstRun.expensesCreated, 5);
+
+  assert.equal(demoDb.tables.customers.length, 6);
+  assert.equal(demoDb.tables.products.length, 8);
+  assert.equal(demoDb.tables.inventory_items.length, 8);
+  assert.equal(demoDb.tables.orders.length, 10);
+  assert.equal(demoDb.tables.production_tasks.length, 10);
+  assert.equal(demoDb.tables.deliveries.length, 10);
+  assert.equal(demoDb.tables.expenses.length, 5);
+
+  // Níveis de estoque cobrem ok, low, critical e overstock
+  const levels = new Set(demoDb.tables.inventory_items.map(i => i.level));
+  assert.deepEqual(levels, new Set(["ok", "low", "critical", "overstock"]));
+
+  // Todas as 4 etapas de produção e 4 status de entrega estão representados
+  assert.deepEqual(
+    new Set(demoDb.tables.production_tasks.map(t => t.stage)),
+    new Set(["A preparar", "Em produção", "Prontos", "Concluído"])
+  );
+  assert.deepEqual(
+    new Set(demoDb.tables.deliveries.map(d => d.status)),
+    new Set(["Agendada", "Em rota", "Entregue", "Cancelada"])
+  );
+
+  // Pagamentos incluem Pago e Pendente e orders refletem Pago, Parcial e Pendente
+  assert.deepEqual(
+    new Set(demoDb.tables.payments.map(p => p.status)),
+    new Set(["Pago", "Pendente"])
+  );
+  assert.deepEqual(
+    new Set(demoDb.tables.orders.map(o => o.payment_status)),
+    new Set(["Pago", "Parcial", "Pendente"])
+  );
+
+  // Todos os registros estão estritamente vinculados a est-demo e user-demo, nunca est-other
+  for (const tableName of [
+    "customers",
+    "products",
+    "inventory_items",
+    "orders",
+    "order_items",
+    "payments",
+    "production_tasks",
+    "deliveries",
+    "expenses"
+  ]) {
+    for (const row of demoDb.tables[tableName]) {
+      assert.equal(row.establishment_id, "est-demo", `Registro em ${tableName} vazou estabelecimento`);
+    }
+  }
+  for (const row of [...demoDb.tables.payments, ...demoDb.tables.expenses]) {
+    assert.equal(row.recorded_by, "user-demo");
+  }
+  assert.equal(demoDb.tables.establishments.length, 2);
+
+  // 4. Segunda execução é 100% idempotente e não insere duplicatas
+  const mutationsBeforeSecondRun = demoDb.mutations.length;
+  const secondRun = await seedDemoEstablishmentData(
+    demoDb.client,
+    resolved.data!.establishmentId,
+    resolved.data!.userId,
+    refDate
+  );
+
+  assert.equal(secondRun.warnings.length, 0);
+  assert.equal(secondRun.customersCreated, 0);
+  assert.equal(secondRun.customersSkipped, 6);
+  assert.equal(secondRun.productsCreated, 0);
+  assert.equal(secondRun.productsSkipped, 8);
+  assert.equal(secondRun.ordersCreated, 0);
+  assert.equal(secondRun.ordersSkipped, 10);
+  assert.equal(secondRun.paymentsCreated, 0);
+  assert.equal(secondRun.expensesCreated, 0);
+  assert.equal(secondRun.expensesSkipped, 5);
+  assert.equal(demoDb.mutations.length, mutationsBeforeSecondRun);
+});
+
+
+
