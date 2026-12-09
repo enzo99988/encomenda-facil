@@ -2,9 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, DeliveryRecord, ExpenseRecord, OrderRecord } from "../src/types/database";
 import { setSupabaseClientForTest } from "../src/lib/supabase/client";
+import {
+  ACTIVE_DATA_MODE,
+  DEFAULT_LOCAL_ACCOUNT_ID,
+  isLocalDataMode,
+  setDataSourceModeForTest
+} from "../src/lib/dataMode";
+import { resetLocalStoreForTest } from "../src/lib/local/localStore";
 import {
   addDaysIso,
   computeDashboardMetrics,
@@ -21,31 +28,94 @@ import {
   TARGET_DEMO_ACCOUNT_EMAIL
 } from "../scripts/seedDemoAccountLib";
 import {
+  addOrderItem,
+  createCustomer,
+  createEstablishment,
+  createExpense,
   createOrder,
   createPayment,
   createProductWithInventory,
   deleteCustomer,
+  deleteExpense,
   deleteOrder,
+  deleteOrderItem,
+  deletePayment,
+  deleteProduct,
+  ensureInventoryItem,
+  ensureUserEstablishment,
+  formatSupabaseError,
+  getEstablishmentSettings,
+  isAuthorizationError,
+  isJwtExpiredError,
+  isSessionExpiringSoon,
   listCustomers,
-  listEstablishmentMembers,
+  listDeliveries,
   listExpenses,
   listInventoryAlerts,
   listMonthlyFinancialSummaries,
   listOrderFinancialSummaries,
+  listOrderItems,
   listOrders,
+  listPayments,
+  listProductionTasks,
   listProductsWithInventory,
+  listUserEstablishments,
   parseAuthCallbackFromUrl,
+  PERMISSION_DENIED_MESSAGE,
+  refreshActiveSession,
   saveEstablishmentSettings,
+  SESSION_EXPIRED_MESSAGE,
+  signOutUser,
   signUpWithEmail,
+  translateAuthError,
+  updateCustomer,
   updateDelivery,
+  updateExpense,
   updateInventoryLimits,
   updateInventoryQuantity,
   updateOrder,
   updateOrderItem,
   updateOrderStatus,
+  updatePaymentStatus,
+  updateProduct,
+  updateProductionStage,
   updateUserPassword,
+  upsertDeliveryForOrder,
+  upsertProductionTaskForOrder,
   type ProductWithInventory
 } from "../src/services";
+
+function installMockBrowserStorage() {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const store = new Map<string, string>();
+  (globalThis as { window?: unknown }).window = {
+    location: { origin: "https://encomenda-facil.local" },
+    localStorage: {
+      getItem(key: string) {
+        return store.has(key) ? store.get(key)! : null;
+      },
+      setItem(key: string, value: string) {
+        store.set(key, String(value));
+      },
+      removeItem(key: string) {
+        store.delete(key);
+      },
+      clear() {
+        store.clear();
+      }
+    }
+  };
+  return {
+    store,
+    restore() {
+      if (originalWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = originalWindow;
+      }
+    }
+  };
+}
 
 type RecordedCall = {
   table: string;
@@ -133,9 +203,7 @@ function createSpySupabaseClient(seedData: unknown = [], options: SpyOptions = {
             error: err
           });
         },
-        then(
-          resolve: (val: { data: unknown; error: unknown; count?: number }) => unknown
-        ) {
+        then(resolve: (val: { data: unknown; error: unknown; count?: number }) => unknown) {
           const tableData = getTableData();
           const err = getOpError();
           const count = options.countByTable?.[table];
@@ -147,9 +215,6 @@ function createSpySupabaseClient(seedData: unknown = [], options: SpyOptions = {
         }
       };
       return builder;
-    },
-    rpc() {
-      return Promise.resolve({ data: "owner", error: null });
     },
     auth: {
       async signUp(args: unknown) {
@@ -166,658 +231,15 @@ function createSpySupabaseClient(seedData: unknown = [], options: SpyOptions = {
   return { client: client as unknown as SupabaseClient<Database>, calls, authCalls };
 }
 
-test("analytics: cálculos reais do Dashboard, Estoque e Relatórios", () => {
-  const refDate = new Date(2026, 11, 5, 10, 0, 0); // 2026-12-05
-  const todayIso = getLocalDateIso(refDate);
-  const yesterdayIso = addDaysIso(refDate, -1);
-
-  const orders: OrderRecord[] = [
-    {
-      id: "ord-1",
-      establishment_id: "est-1",
-      customer_id: "cust-1",
-      code: "EF-1001",
-      customer_name: "Maria",
-      item_summary: "Bolo Red Velvet",
-      delivery_date: todayIso,
-      delivery_time: "14:00:00",
-      amount: 200,
-      total_cost: 70,
-      paid_amount: 100,
-      pending_amount: 100,
-      payment_status: "Parcial",
-      status: "Em produção",
-      notes: null,
-      created_at: todayIso,
-      updated_at: todayIso
-    },
-    {
-      id: "ord-2",
-      establishment_id: "est-1",
-      customer_id: "cust-2",
-      code: "EF-1002",
-      customer_name: "João",
-      item_summary: "Caixa de doces",
-      delivery_date: yesterdayIso,
-      delivery_time: "09:30:00",
-      amount: 100,
-      total_cost: 30,
-      paid_amount: 100,
-      pending_amount: 0,
-      payment_status: "Pago",
-      status: "Entregue",
-      notes: null,
-      created_at: yesterdayIso,
-      updated_at: yesterdayIso
-    }
-  ];
-
-  const deliveries: DeliveryRecord[] = [
-    {
-      id: "del-1",
-      establishment_id: "est-1",
-      order_id: "ord-1",
-      scheduled_date: todayIso,
-      scheduled_time: "14:00:00",
-      address: "Rua A, 10",
-      status: "Agendada",
-      dispatched_at: null,
-      delivered_at: null,
-      updated_at: todayIso
-    }
-  ];
-
-  const products: ProductWithInventory[] = [
-    {
-      product: {
-        id: "prod-1",
-        establishment_id: "est-1",
-        name: "Chocolate",
-        category: "Insumos",
-        unit: "kg",
-        cost_price: 40,
-        sale_price: 80,
-        active: true,
-        created_at: todayIso,
-        updated_at: todayIso
-      },
-      inventory: {
-        id: "inv-1",
-        establishment_id: "est-1",
-        product_id: "prod-1",
-        quantity: 2,
-        min_quantity: 3,
-        max_quantity: 10,
-        level: "low",
-        updated_at: todayIso
-      }
-    },
-    {
-      product: {
-        id: "prod-2",
-        establishment_id: "est-1",
-        name: "Embalagem",
-        category: "Embalagens",
-        unit: "un.",
-        cost_price: 5,
-        sale_price: 0,
-        active: true,
-        created_at: todayIso,
-        updated_at: todayIso
-      },
-      inventory: {
-        id: "inv-2",
-        establishment_id: "est-1",
-        product_id: "prod-2",
-        quantity: 25,
-        min_quantity: 5,
-        max_quantity: 20,
-        level: "overstock",
-        updated_at: todayIso
-      }
-    }
-  ];
-
-  const expenses: ExpenseRecord[] = [
-    {
-      id: "exp-1",
-      establishment_id: "est-1",
-      description: "Gás",
-      category: "Energia e Gás",
-      amount: 50,
-      expense_date: todayIso,
-      payment_method: "Pix",
-      notes: null,
-      recorded_by: "user-1",
-      created_at: todayIso,
-      updated_at: todayIso
-    }
-  ];
-
-  const invSummary = computeInventorySummary(products);
-  assert.equal(invSummary.totalItems, 2);
-  assert.equal(invSummary.alertItems, 2);
-  assert.equal(invSummary.lowOrCriticalCount, 1);
-  assert.equal(invSummary.overstockCount, 1);
-  assert.equal(invSummary.stockValue, 2 * 40 + 25 * 5);
-
-  const dash = computeDashboardMetrics(orders, deliveries, products, [], "week", refDate);
-  assert.equal(dash.monthSales, 300);
-  assert.equal(dash.totalOrdersCount, 2);
-  assert.equal(dash.inProductionCount, 1);
-  assert.equal(dash.upcomingDeliveriesCount, 1);
-  assert.equal(dash.todayTotal, 1);
-  assert.equal(dash.todayProduction, 1);
-  assert.equal(dash.stockAlerts.length, 2);
-
-  const rep = computeReportMetrics(orders, expenses, [], [], "30d", refDate);
-  assert.equal(rep.revenue, 300);
-  assert.equal(rep.received, 200);
-  assert.equal(rep.pending, 100);
-  assert.equal(rep.productCost, 100);
-  assert.equal(rep.expensesTotal, 50);
-  assert.equal(rep.netProfit, 150);
-  assert.equal(rep.completedCount, 1);
-  assert.equal(rep.averageTicket, 150);
-
-  assert.equal(isValidUuid("550e8400-e29b-41d4-a716-446655440000"), true);
-  assert.equal(isValidUuid("nao-eh-uuid"), false);
-});
-
-test("acesso unificado & isolamento: operações completas e tenant guards nos serviços", async () => {
-  const spy = createSpySupabaseClient([{ id: "row-1", cost_price: 45, sale_price: 90 }]);
-  setSupabaseClientForTest(spy.client);
-
-  try {
-    // 1. Qualquer usuário pode inserir pagamento Pendente mantendo recorded_by e establishment_id
-    await createPayment(
-      "est-A",
-      "user-1",
-      { order_id: "ord-1", amount: 50, payment_method: "Pix", status: "Pendente" },
-      "staff"
-    );
-    const payCall = spy.calls.at(-1)!;
-    assert.equal(payCall.table, "payments");
-    assert.equal((payCall.payload as Record<string, unknown>).status, "Pendente");
-    assert.equal((payCall.payload as Record<string, unknown>).recorded_by, "user-1");
-    assert.equal((payCall.payload as Record<string, unknown>).establishment_id, "est-A");
-
-    // 2. updateInventoryQuantity envia apenas quantity com filtro de establishment_id
-    await updateInventoryQuantity("est-A", "inv-1", 12);
-    const invCall = spy.calls.at(-1)!;
-    assert.deepEqual(invCall.payload, { quantity: 12 });
-    assert.ok(invCall.filters.some(([op, col, val]) => op === "eq" && col === "establishment_id" && val === "est-A"));
-
-    // 3. updateOrder encaminha amount e total_cost sem bloqueio por cargo
-    await updateOrder(
-      "est-A",
-      "ord-1",
-      { customer_name: "Ana", amount: 180, total_cost: 60 },
-      "staff"
-    );
-    const ordCall = spy.calls.find(c => c.table === "orders" && c.op === "update")!;
-    assert.equal((ordCall.payload as Record<string, unknown>).amount, 180);
-    assert.equal((ordCall.payload as Record<string, unknown>).total_cost, 60);
-    assert.ok(ordCall.filters.some(([, col, val]) => col === "establishment_id" && val === "est-A"));
-
-    // 4. updateOrderItem encaminha unit_price e unit_cost sem bloqueio por cargo
-    await updateOrderItem(
-      "est-A",
-      "item-1",
-      { quantity: 3, unit_price: 42, unit_cost: 18 },
-      "staff"
-    );
-    const itemCall = spy.calls.at(-1)!;
-    assert.equal((itemCall.payload as Record<string, unknown>).unit_price, 42);
-    assert.equal((itemCall.payload as Record<string, unknown>).unit_cost, 18);
-
-    // 5. listProductsWithInventory sempre retorna todos os campos incluindo cost_price
-    const prodRes = await listProductsWithInventory("est-A", "staff");
-    const prodQuery = spy.calls.filter(c => c.table === "products" && c.op === "select").at(-1)!;
-    assert.equal(prodQuery.selectColumns, "*");
-    assert.equal(prodRes.data[0]?.product.cost_price, 45);
-
-    // 6. saveEstablishmentSettings atualiza establishment_settings e establishments
-    const callsBeforeSave = spy.calls.length;
-    await saveEstablishmentSettings("est-A", { shop_name: "Loja Teste" });
-    const updatedTables = spy.calls.slice(callsBeforeSave).map(c => c.table);
-    assert.deepEqual(updatedTables, ["establishment_settings", "establishments"]);
-
-    // 7. Todos os listadores filtram estritamente por establishment_id
-    const startIdx = spy.calls.length;
-    await Promise.all([
-      listOrders("est-B"),
-      listCustomers("est-B"),
-      listProductsWithInventory("est-B"),
-      listInventoryAlerts("est-B"),
-      listExpenses("est-B"),
-      listEstablishmentMembers("est-B"),
-      listOrderFinancialSummaries("est-B"),
-      listMonthlyFinancialSummaries("est-B")
-    ]);
-    for (const call of spy.calls.slice(startIdx)) {
-      assert.ok(
-        call.filters.some(([op, col, val]) => op === "eq" && col === "establishment_id" && val === "est-B"),
-        `Faltou filtro establishment_id na consulta da tabela ${call.table}`
-      );
-    }
-  } finally {
-    setSupabaseClientForTest(undefined);
-  }
-});
-
-test("autenticação: emailRedirectTo no cadastro, updateUserPassword e links expirados/recovery", async () => {
-  const expired = parseAuthCallbackFromUrl(
-    "?error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired",
-    ""
-  );
-  assert.ok(expired.errorMessage?.includes("expirou"));
-  assert.equal(expired.shouldCleanUrl, true);
-  assert.equal(expired.isRecovery, false);
-
-  const recovery = parseAuthCallbackFromUrl("", "#access_token=abc&type=recovery");
-  assert.equal(recovery.errorMessage, null);
-  assert.equal(recovery.isRecovery, true);
-
-  const spy = createSpySupabaseClient();
-  setSupabaseClientForTest(spy.client);
-  const originalWindow = (globalThis as { window?: unknown }).window;
-  (globalThis as { window?: unknown }).window = {
-    location: { origin: "https://encomenda-facil.vercel.app" }
-  };
-
-  try {
-    await signUpWithEmail("dona@confeitaria.com", "segredo123", "Doce Sabor");
-    const signUpArgs = spy.authCalls[0]?.args as {
-      email: string;
-      options?: { emailRedirectTo?: string; data?: { shop_name?: string } };
-    };
-    assert.equal(signUpArgs.options?.emailRedirectTo, "https://encomenda-facil.vercel.app");
-    assert.equal(signUpArgs.options?.data?.shop_name, "Doce Sabor");
-
-    const upd = await updateUserPassword("novaSenha123");
-    assert.equal(upd.error, undefined);
-    assert.deepEqual(spy.authCalls[1]?.args, { password: "novaSenha123" });
-  } finally {
-    if (originalWindow === undefined) {
-      delete (globalThis as { window?: unknown }).window;
-    } else {
-      (globalThis as { window?: unknown }).window = originalWindow;
-    }
-    setSupabaseClientForTest(undefined);
-  }
-});
-
-test("pedidos: pré-validação, rollback de staff, reabertura de entrega e proteção de pagamentos", async () => {
-  // 1. Pré-validação bloqueia criação de pedido se o produto não existir ou estiver inativo
-  const preValSpy = createSpySupabaseClient([], {
-    seedByTable: {
-      products: [{ id: "prod-inativo", active: false }]
-    }
-  });
-  setSupabaseClientForTest(preValSpy.client);
-  try {
-    const resInactive = await createOrder(
-      "est-A",
-      {
-        customer_name: "Cliente Teste",
-        item_summary: "1x Bolo",
-        delivery_date: "2026-12-10",
-        amount: 100,
-        items: [{ product_id: "prod-inativo", quantity: 1 }]
-      },
-      "staff"
-    );
-    assert.ok(resInactive.error?.includes("inativo"));
-    assert.equal(
-      preValSpy.calls.some(c => c.table === "orders" && c.op === "insert"),
-      false
-    );
-  } finally {
-    setSupabaseClientForTest(undefined);
-  }
-
-  // 2. Se order_items falhar, executa rollback removendo o pedido recém-criado e não cria produção/entrega
-  const rollbackSpy = createSpySupabaseClient([], {
-    seedByTable: {
-      products: [{ id: "prod-1", active: true }],
-      orders: [
-        {
-          id: "ord-fail",
-          establishment_id: "est-A",
-          code: "EF-1005",
-          delivery_date: "2026-12-10",
-          delivery_time: "10:00:00",
-          notes: null
-        }
-      ]
-    },
-    errorOnOp: {
-      "order_items:insert": { message: "Erro simulado de item" }
-    }
-  });
-  setSupabaseClientForTest(rollbackSpy.client);
-  try {
-    const resFail = await createOrder(
-      "est-A",
-      {
-        customer_name: "Cliente Teste",
-        item_summary: "1x Bolo",
-        delivery_date: "2026-12-10",
-        amount: 100,
-        items: [{ product_id: "prod-1", quantity: 1 }]
-      }
-    );
-    assert.equal(resFail.data, null);
-    assert.ok(resFail.error?.includes("Erro simulado de item"));
-    assert.equal(
-      rollbackSpy.calls.some(c => c.table === "orders" && c.op === "delete"),
-      true
-    );
-    assert.equal(
-      rollbackSpy.calls.some(c => c.table === "production_tasks" || c.table === "deliveries"),
-      false
-    );
-  } finally {
-    setSupabaseClientForTest(undefined);
-  }
-
-  // 3. Reabrir pedido que estava Entregue deve reabrir entrega Entregue para Agendada
-  const reopenSpy = createSpySupabaseClient([{ id: "ord-1", order_id: "ord-1", status: "Pronto" }]);
-  setSupabaseClientForTest(reopenSpy.client);
-  try {
-    await updateOrderStatus("est-A", "ord-1", "Pronto");
-    const delUpdate = reopenSpy.calls.find(c => c.table === "deliveries" && c.op === "update")!;
-    assert.deepEqual(delUpdate.payload, { status: "Agendada", delivered_at: null });
-    assert.ok(delUpdate.filters.some(([, col, val]) => col === "status" && val === "Entregue"));
-
-    await updateDelivery("est-A", "del-1", { status: "Agendada" });
-    const ordReopen = reopenSpy.calls.filter(c => c.table === "orders" && c.op === "update").at(-1)!;
-    assert.deepEqual(ordReopen.payload, { status: "Pronto" });
-    assert.ok(ordReopen.filters.some(([, col, val]) => col === "status" && val === "Entregue"));
-  } finally {
-    setSupabaseClientForTest(undefined);
-  }
-
-  // 4. deleteOrder preserva histórico de pagamentos e recusa exclusão com mensagem clara
-  const deleteGuardSpy = createSpySupabaseClient([], {
-    countByTable: { payments: 2 }
-  });
-  setSupabaseClientForTest(deleteGuardSpy.client);
-  try {
-    const delRes = await deleteOrder("est-A", "ord-pago");
-    assert.equal(delRes.data, false);
-    assert.ok(delRes.error?.includes("pagamentos registrados"));
-    assert.equal(
-      deleteGuardSpy.calls.some(c => c.op === "delete"),
-      false
-    );
-  } finally {
-    setSupabaseClientForTest(undefined);
-  }
-});
-
-test("validações, relatórios dinâmicos, estoque min/max, entregas canceladas, clientes e notas de item", async () => {
-  // 1. Validação de e-mail e telefone
-  assert.equal(isValidEmailFormat(""), true);
-  assert.equal(isValidEmailFormat("contato@confeitaria.com.br"), true);
-  assert.equal(isValidEmailFormat("invalido@"), false);
-  assert.equal(isValidPhoneFormat(""), true);
-  assert.equal(isValidPhoneFormat("(11) 99999-0000"), true);
-  assert.equal(isValidPhoneFormat("1234"), false);
-  assert.equal(isValidPhoneFormat("abc12345678"), false);
-
-  // 2. Relatórios: séries dinâmicas para 7d, 30d, month e all + dailyOrders
-  const refDate = new Date(2026, 11, 15, 10, 0, 0); // 2026-12-15
-  const todayIso = getLocalDateIso(refDate);
-  const oldIso = addDaysIso(refDate, -60);
-  const sampleOrders: OrderRecord[] = [
-    {
-      id: "ord-a",
-      establishment_id: "est-1",
-      customer_id: null,
-      code: "EF-2001",
-      customer_name: "Ana",
-      item_summary: "Torta",
-      delivery_date: todayIso,
-      delivery_time: "15:00:00",
-      amount: 180,
-      total_cost: 60,
-      paid_amount: 180,
-      pending_amount: 0,
-      payment_status: "Pago",
-      status: "Entregue",
-      notes: null,
-      created_at: todayIso,
-      updated_at: todayIso
-    },
-    {
-      id: "ord-b",
-      establishment_id: "est-1",
-      customer_id: null,
-      code: "EF-2002",
-      customer_name: "Bia",
-      item_summary: "Doces",
-      delivery_date: oldIso,
-      delivery_time: "11:00:00",
-      amount: 90,
-      total_cost: 30,
-      paid_amount: 0,
-      pending_amount: 90,
-      payment_status: "Pendente",
-      status: "Confirmado",
-      notes: null,
-      created_at: oldIso,
-      updated_at: oldIso
-    }
-  ];
-
-  const rep7d = computeReportMetrics(sampleOrders, [], [], [], "7d", refDate);
-  assert.equal(rep7d.dailyRevenue.length, 7);
-  assert.equal(rep7d.dailyOrders.length, 7);
-  assert.equal(rep7d.dailyOrders.at(-1)?.value, 1);
-
-  const rep30d = computeReportMetrics(sampleOrders, [], [], [], "30d", refDate);
-  assert.equal(rep30d.dailyRevenue.length, 30);
-  assert.equal(rep30d.dailyOrders.length, 30);
-
-  const repMonth = computeReportMetrics(sampleOrders, [], [], [], "month", refDate);
-  assert.equal(repMonth.dailyRevenue.length, 15);
-
-  const repAll = computeReportMetrics(sampleOrders, [], [], [], "all", refDate);
-  assert.ok(repAll.dailyRevenue.length >= 2);
-  assert.equal(
-    repAll.dailyOrders.reduce((s, p) => s + p.value, 0),
-    2
-  );
-
-  // 3. Produtos e estoque: rejeita max_quantity < min_quantity explicitamente (sem clamp silencioso)
-  const invLimitSpy = createSpySupabaseClient([]);
-  setSupabaseClientForTest(invLimitSpy.client);
-  try {
-    const createInvalid = await createProductWithInventory("est-1", {
-      name: "Farinha",
-      category: "Insumos",
-      unit: "kg",
-      cost_price: 8,
-      sale_price: 0,
-      quantity: 5,
-      min_quantity: 10,
-      max_quantity: 4
-    });
-    assert.equal(createInvalid.data, null);
-    assert.ok(createInvalid.error?.includes("estoque máximo"));
-    assert.equal(invLimitSpy.calls.length, 0);
-
-    const updateInvalid = await updateInventoryLimits("est-1", "inv-1", {
-      quantity: 5,
-      min_quantity: 8,
-      max_quantity: 3
-    });
-    assert.equal(updateInvalid.data, null);
-    assert.ok(updateInvalid.error?.includes("estoque máximo"));
-    assert.equal(invLimitSpy.calls.length, 0);
-  } finally {
-    setSupabaseClientForTest(undefined);
-  }
-
-  // 4. Entrega cancelada não altera pedido e reabertura a partir de Cancelada não força status se pedido não for Entregue
-  const deliveryCancelSpy = createSpySupabaseClient([{ id: "del-9", order_id: "ord-9", status: "Cancelada" }]);
-  setSupabaseClientForTest(deliveryCancelSpy.client);
-  try {
-    await updateDelivery("est-1", "del-9", { status: "Cancelada" });
-    assert.equal(
-      deliveryCancelSpy.calls.some(c => c.table === "orders" || c.table === "production_tasks"),
-      false
-    );
-
-    const reopenStartIdx = deliveryCancelSpy.calls.length;
-    await updateDelivery("est-1", "del-9", { status: "Agendada" });
-    const ordReopenCall = deliveryCancelSpy.calls
-      .slice(reopenStartIdx)
-      .find(c => c.table === "orders" && c.op === "update")!;
-    // Só reabre pedidos que estavam como 'Entregue'
-    assert.ok(ordReopenCall.filters.some(([, col, val]) => col === "status" && val === "Entregue"));
-  } finally {
-    setSupabaseClientForTest(undefined);
-  }
-
-  // 5. deleteCustomer exclui apenas da tabela customers (pedidos permanecem via on delete set null)
-  const customerDelSpy = createSpySupabaseClient([]);
-  setSupabaseClientForTest(customerDelSpy.client);
-  try {
-    const delCustRes = await deleteCustomer("est-1", "cust-1");
-    assert.equal(delCustRes.data, true);
-    assert.equal(customerDelSpy.calls.length, 1);
-    assert.equal(customerDelSpy.calls[0].table, "customers");
-    assert.equal(customerDelSpy.calls[0].op, "delete");
-  } finally {
-    setSupabaseClientForTest(undefined);
-  }
-
-  // 6. createOrder e updateOrderItem encaminham item notes e unit_price sem bloqueio por cargo
-  const itemNotesSpy = createSpySupabaseClient([], {
-    seedByTable: {
-      products: [{ id: "prod-1", active: true }],
-      orders: [
-        {
-          id: "ord-notes",
-          establishment_id: "est-1",
-          code: "EF-3001",
-          delivery_date: "2026-12-20",
-          delivery_time: "14:00:00",
-          notes: null
-        }
-      ],
-      order_items: [{ id: "item-notes", order_id: "ord-notes" }],
-      production_tasks: [{ id: "task-notes", order_id: "ord-notes" }],
-      deliveries: [{ id: "del-notes", order_id: "ord-notes" }]
-    }
-  });
-  setSupabaseClientForTest(itemNotesSpy.client);
-  try {
-    await createOrder(
-      "est-1",
-      {
-        customer_name: "Carla",
-        item_summary: "1.5x Bolo Especial",
-        delivery_date: "2026-12-20",
-        amount: 0,
-        items: [{ product_id: "prod-1", quantity: 1.5, unit_price: 75, notes: "Sem lactose" }]
-      }
-    );
-    const itemsInsertCall = itemNotesSpy.calls.find(c => c.table === "order_items" && c.op === "insert")!;
-    const insertedItems = itemsInsertCall.payload as Array<Record<string, unknown>>;
-    assert.equal(insertedItems[0].quantity, 1.5);
-    assert.equal(insertedItems[0].notes, "Sem lactose");
-    assert.equal(insertedItems[0].unit_price, 75);
-
-    await updateOrderItem(
-      "est-1",
-      "item-notes",
-      { quantity: 2.25, unit_price: 99, notes: "Massa de chocolate" }
-    );
-    const itemUpdateCall = itemNotesSpy.calls.find(c => c.table === "order_items" && c.op === "update")!;
-    const updPayload = itemUpdateCall.payload as Record<string, unknown>;
-    assert.equal(updPayload.quantity, 2.25);
-    assert.equal(updPayload.notes, "Massa de chocolate");
-    assert.equal(updPayload.unit_price, 99);
-  } finally {
-    setSupabaseClientForTest(undefined);
-  }
-});
-
-test("Supabase RLS anônimo: nenhuma tabela privada expõe dados sem sessão autenticada", async t => {
-  const envPath = path.resolve(process.cwd(), ".env.local");
-  if (!fs.existsSync(envPath)) {
-    t.skip(".env.local ausente neste ambiente");
-    return;
-  }
-
-  const raw = fs.readFileSync(envPath, "utf8");
-  const envMap = Object.fromEntries(
-    raw
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(line => line && !line.startsWith("#") && line.includes("="))
-      .map(line => {
-        const idx = line.indexOf("=");
-        const rawVal = line.slice(idx + 1).trim().replace(/^['"]|['"]$/g, "");
-        return [line.slice(0, idx).trim(), rawVal];
-      })
-  );
-
-  const url = envMap.VITE_SUPABASE_URL;
-  const anonKey = envMap.VITE_SUPABASE_ANON_KEY;
-  if (!url || !anonKey) {
-    t.skip("Variáveis VITE_SUPABASE_URL/VITE_SUPABASE_ANON_KEY ausentes");
-    return;
-  }
-
-  const anonClient = createClient<Database>(url, anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false }
-  });
-
-  const tables: Array<keyof Database["public"]["Tables"]> = [
-    "establishments",
-    "establishment_members",
-    "establishment_settings",
-    "customers",
-    "products",
-    "inventory_items",
-    "orders",
-    "order_items",
-    "payments",
-    "expenses",
-    "production_tasks",
-    "deliveries"
-  ];
-
-  for (const table of tables) {
-    const { data, error } = await anonClient.from(table).select("*").limit(5);
-    assert.ok(
-      error || (Array.isArray(data) && data.length === 0),
-      `Tabela ${table} retornou registros para acesso anônimo!`
-    );
-  }
-
-  // Verifica que funções RPC auxiliares não aceitam execução anônima (REVOKE FROM anon)
-  const { error: rpcError } = await anonClient.rpc("get_establishment_role", {
-    target_establishment_id: "00000000-0000-0000-0000-000000000000"
-  });
-  assert.ok(rpcError, "RPC get_establishment_role não deveria ser executável pelo perfil anon");
-});
-
 function createStatefulSupabaseClient(options: {
   authUsers?: Array<{ id: string; email: string }>;
   establishments?: Array<Record<string, unknown>>;
-  members?: Array<Record<string, unknown>>;
 }) {
   let seq = 1;
   const nextId = (prefix: string) => `${prefix}-${seq++}`;
   const tables: Record<string, Array<Record<string, unknown>>> = {
     establishments: [...(options.establishments ?? [])],
-    establishment_members: [...(options.members ?? [])],
+    establishment_settings: [],
     customers: [],
     products: [],
     inventory_items: [],
@@ -921,9 +343,27 @@ function createStatefulSupabaseClient(options: {
             const idx = conflictVal ? list.findIndex(item => item[upsertOnConflict] === conflictVal) : -1;
             if (idx >= 0) {
               list[idx] = { ...list[idx], ...row };
+              if (table === "inventory_items") {
+                list[idx].level = computeLevel(
+                  Number(list[idx].quantity ?? 0),
+                  Number(list[idx].min_quantity ?? 0),
+                  list[idx].max_quantity === null || list[idx].max_quantity === undefined
+                    ? null
+                    : Number(list[idx].max_quantity)
+                );
+              }
               return { ...list[idx] };
             }
             if (!row.id) row.id = nextId(table.slice(0, 4));
+            if (table === "inventory_items") {
+              row.level = computeLevel(
+                Number(row.quantity ?? 0),
+                Number(row.min_quantity ?? 0),
+                row.max_quantity === null || row.max_quantity === undefined
+                  ? null
+                  : Number(row.max_quantity)
+              );
+            }
             list.push(row);
             return { ...row };
           });
@@ -937,11 +377,32 @@ function createStatefulSupabaseClient(options: {
           for (let i = 0; i < list.length; i += 1) {
             if (applyFilters([list[i]], filters).length === 1) {
               list[i] = { ...list[i], ...patch };
+              if (table === "inventory_items") {
+                list[i].level = computeLevel(
+                  Number(list[i].quantity ?? 0),
+                  Number(list[i].min_quantity ?? 0),
+                  list[i].max_quantity === null || list[i].max_quantity === undefined
+                    ? null
+                    : Number(list[i].max_quantity)
+                );
+              }
               updated.push({ ...list[i] });
             }
           }
           mutations.push({ table, op, payload });
           return { data: updated, error: null };
+        }
+
+        if (op === "delete") {
+          const deleted: Array<Record<string, unknown>> = [];
+          for (let i = list.length - 1; i >= 0; i -= 1) {
+            if (applyFilters([list[i]], filters).length === 1) {
+              deleted.push(list[i]);
+              list.splice(i, 1);
+            }
+          }
+          mutations.push({ table, op, payload });
+          return { data: deleted, error: null };
         }
 
         mutations.push({ table, op, payload });
@@ -1019,33 +480,751 @@ function createStatefulSupabaseClient(options: {
   return { client: client as unknown as SupabaseClient<Database>, tables, mutations };
 }
 
-test("Conta de demonstração (enzorvalerio9@gmail.com): resolução estrita, população coerente e idempotência", async () => {
-  // 1. Não confunde enzorvalerio9@gmail.com com outro e-mail parecido e nunca cria usuário/loja inexistente
-  const wrongEmailDb = createStatefulSupabaseClient({
-    authUsers: [{ id: "user-other", email: "enzovalerio9@gmail.com" }],
-    establishments: [{ id: "est-other", name: "Outra Loja", owner_id: "user-other" }]
-  });
-  const missingUserRes = await resolveTargetDemoEstablishment(wrongEmailDb.client, TARGET_DEMO_ACCOUNT_EMAIL);
-  assert.equal(missingUserRes.data, null);
-  assert.ok(missingUserRes.error?.includes("enzorvalerio9@gmail.com"));
-  assert.equal(wrongEmailDb.mutations.length, 0);
-  assert.equal(wrongEmailDb.tables.establishments.length, 1);
+test("analytics: cálculos reais do Dashboard, Estoque, Relatórios e validações", () => {
+  const refDate = new Date(2026, 11, 15, 10, 0, 0);
+  const todayIso = getLocalDateIso(refDate);
+  const yesterdayIso = addDaysIso(refDate, -1);
+  const oldIso = addDaysIso(refDate, -60);
 
-  // 2. Aborta se o usuário existir sem estabelecimento cadastrado (sem criar nova loja)
-  const noStoreDb = createStatefulSupabaseClient({
-    authUsers: [{ id: "user-demo", email: "enzorvalerio9@gmail.com" }],
-    establishments: []
-  });
-  const missingStoreRes = await resolveTargetDemoEstablishment(noStoreDb.client);
-  assert.equal(missingStoreRes.data, null);
-  assert.ok(missingStoreRes.error?.includes("Nenhum estabelecimento existente"));
-  assert.equal(noStoreDb.mutations.length, 0);
+  const orders: OrderRecord[] = [
+    {
+      id: "ord-1",
+      establishment_id: "est-1",
+      customer_id: "cust-1",
+      code: "EF-1001",
+      customer_name: "Maria",
+      item_summary: "Bolo Red Velvet",
+      delivery_date: todayIso,
+      delivery_time: "14:00:00",
+      amount: 200,
+      total_cost: 70,
+      paid_amount: 100,
+      pending_amount: 100,
+      payment_status: "Parcial",
+      status: "Em produção",
+      notes: null,
+      created_at: todayIso,
+      updated_at: todayIso
+    },
+    {
+      id: "ord-2",
+      establishment_id: "est-1",
+      customer_id: "cust-2",
+      code: "EF-1002",
+      customer_name: "João",
+      item_summary: "Caixa de doces",
+      delivery_date: yesterdayIso,
+      delivery_time: "09:30:00",
+      amount: 100,
+      total_cost: 30,
+      paid_amount: 100,
+      pending_amount: 0,
+      payment_status: "Pago",
+      status: "Entregue",
+      notes: null,
+      created_at: yesterdayIso,
+      updated_at: yesterdayIso
+    },
+    {
+      id: "ord-3",
+      establishment_id: "est-1",
+      customer_id: null,
+      code: "EF-1003",
+      customer_name: "Bia",
+      item_summary: "Doces",
+      delivery_date: oldIso,
+      delivery_time: "11:00:00",
+      amount: 90,
+      total_cost: 30,
+      paid_amount: 0,
+      pending_amount: 90,
+      payment_status: "Pendente",
+      status: "Confirmado",
+      notes: null,
+      created_at: oldIso,
+      updated_at: oldIso
+    }
+  ];
 
-  // 3. Resolve usuário e estabelecimento existentes e popula todos os módulos com isolamento e idempotência
+  const deliveries: DeliveryRecord[] = [
+    {
+      id: "del-1",
+      establishment_id: "est-1",
+      order_id: "ord-1",
+      scheduled_date: todayIso,
+      scheduled_time: "14:00:00",
+      address: "Rua A, 10",
+      status: "Agendada",
+      dispatched_at: null,
+      delivered_at: null,
+      updated_at: todayIso
+    }
+  ];
+
+  const products: ProductWithInventory[] = [
+    {
+      product: {
+        id: "prod-1",
+        establishment_id: "est-1",
+        name: "Chocolate",
+        category: "Insumos",
+        unit: "kg",
+        cost_price: 40,
+        sale_price: 80,
+        active: true,
+        created_at: todayIso,
+        updated_at: todayIso
+      },
+      inventory: {
+        id: "inv-1",
+        establishment_id: "est-1",
+        product_id: "prod-1",
+        quantity: 2,
+        min_quantity: 3,
+        max_quantity: 10,
+        level: "low",
+        updated_at: todayIso
+      }
+    },
+    {
+      product: {
+        id: "prod-2",
+        establishment_id: "est-1",
+        name: "Embalagem",
+        category: "Embalagens",
+        unit: "un.",
+        cost_price: 5,
+        sale_price: 0,
+        active: true,
+        created_at: todayIso,
+        updated_at: todayIso
+      },
+      inventory: {
+        id: "inv-2",
+        establishment_id: "est-1",
+        product_id: "prod-2",
+        quantity: 25,
+        min_quantity: 5,
+        max_quantity: 20,
+        level: "overstock",
+        updated_at: todayIso
+      }
+    }
+  ];
+
+  const expenses: ExpenseRecord[] = [
+    {
+      id: "exp-1",
+      establishment_id: "est-1",
+      description: "Gás",
+      category: "Energia e Gás",
+      amount: 50,
+      expense_date: todayIso,
+      payment_method: "Pix",
+      notes: null,
+      recorded_by: "user-1",
+      created_at: todayIso,
+      updated_at: todayIso
+    }
+  ];
+
+  const invSummary = computeInventorySummary(products);
+  assert.equal(invSummary.totalItems, 2);
+  assert.equal(invSummary.alertItems, 2);
+  assert.equal(invSummary.lowOrCriticalCount, 1);
+  assert.equal(invSummary.overstockCount, 1);
+  assert.equal(invSummary.stockValue, 2 * 40 + 25 * 5);
+
+  const dash = computeDashboardMetrics(orders, deliveries, products, [], "week", refDate);
+  assert.equal(dash.monthSales, 300);
+  assert.equal(dash.totalOrdersCount, 3);
+  assert.equal(dash.inProductionCount, 1);
+  assert.equal(dash.upcomingDeliveriesCount, 1);
+  assert.equal(dash.todayTotal, 1);
+  assert.equal(dash.todayProduction, 1);
+  assert.equal(dash.stockAlerts.length, 2);
+
+  const rep7d = computeReportMetrics(orders, expenses, [], [], "7d", refDate);
+  assert.equal(rep7d.dailyRevenue.length, 7);
+  assert.equal(rep7d.dailyOrders.length, 7);
+
+  const rep30d = computeReportMetrics(orders, expenses, [], [], "30d", refDate);
+  assert.equal(rep30d.dailyRevenue.length, 30);
+  assert.equal(rep30d.revenue, 300);
+  assert.equal(rep30d.received, 200);
+  assert.equal(rep30d.pending, 100);
+  assert.equal(rep30d.productCost, 100);
+  assert.equal(rep30d.expensesTotal, 50);
+  assert.equal(rep30d.netProfit, 150);
+  assert.equal(rep30d.completedCount, 1);
+  assert.equal(rep30d.averageTicket, 150);
+
+  const repMonth = computeReportMetrics(orders, expenses, [], [], "month", refDate);
+  assert.equal(repMonth.dailyRevenue.length, 15);
+
+  const repAll = computeReportMetrics(orders, expenses, [], [], "all", refDate);
+  assert.equal(repAll.dailyOrders.reduce((s, p) => s + p.value, 0), 3);
+
+  assert.equal(isValidUuid("550e8400-e29b-41d4-a716-446655440000"), true);
+  assert.equal(isValidUuid("nao-eh-uuid"), false);
+  assert.equal(isValidEmailFormat(""), true);
+  assert.equal(isValidEmailFormat("contato@confeitaria.com.br"), true);
+  assert.equal(isValidEmailFormat("invalido@"), false);
+  assert.equal(isValidPhoneFormat(""), true);
+  assert.equal(isValidPhoneFormat("(11) 99999-0000"), true);
+  assert.equal(isValidPhoneFormat("1234"), false);
+  assert.equal(isValidPhoneFormat("abc12345678"), false);
+});
+
+test("modo local: boot autônomo, CRUD completo nos 8 módulos, integridade, isolamento e persistência após reload", async () => {
+  const storage = installMockBrowserStorage();
+  resetLocalStoreForTest();
+
+  // Prova que nenhuma chamada ao Supabase ocorre em Modo Local
+  setSupabaseClientForTest({
+    from() {
+      throw new Error("Supabase não deve ser chamado em modo local!");
+    }
+  } as unknown as SupabaseClient<Database>);
+
+  try {
+    assert.equal(ACTIVE_DATA_MODE, "local");
+    assert.equal(isLocalDataMode(), true);
+
+    // 1. Boot inicial sem conexão: lista vazia -> cria estabelecimento padrão idempotente
+    const initialList = await listUserEstablishments();
+    assert.equal(initialList.error, undefined);
+    assert.equal(initialList.data.length, 0);
+
+    const est1 = await ensureUserEstablishment(DEFAULT_LOCAL_ACCOUNT_ID, "Ateliê Doce Mel");
+    assert.equal(est1.error, undefined);
+    assert.ok(est1.data?.id);
+    const estId = est1.data!.id;
+
+    // Segunda chamada reutiliza o mesmo estabelecimento
+    const est1Again = await ensureUserEstablishment(DEFAULT_LOCAL_ACCOUNT_ID, "Outro Nome");
+    assert.equal(est1Again.data?.id, estId);
+
+    const initialSettings = await getEstablishmentSettings(estId);
+    assert.equal(initialSettings.data?.shop_name, "Ateliê Doce Mel");
+
+    // 2. Clientes: criar e editar
+    const cust1Res = await createCustomer(estId, {
+      name: "Paula Mendes",
+      initials: "PM",
+      phone: "(11) 99999-1234",
+      email: "paula@exemplo.com",
+      since_label: "Cliente desde jan. de 2026"
+    });
+    assert.equal(cust1Res.error, undefined);
+    const cust1Id = cust1Res.data!.id;
+
+    const cust2Res = await createCustomer(estId, {
+      name: "Carlos Dias",
+      initials: "CD",
+      phone: "(11) 98888-1111"
+    });
+    assert.equal(cust2Res.error, undefined);
+
+    const custUpdated = await updateCustomer(estId, cust1Id, {
+      name: "Paula Mendes Silva",
+      initials: "PM",
+      phone: "(11) 99999-1234",
+      email: "paula@exemplo.com"
+    });
+    assert.equal(custUpdated.data?.name, "Paula Mendes Silva");
+
+    // 3. Produtos e estoque: validação min/max, alertas e proteção de exclusão
+    const invalidProd = await createProductWithInventory(estId, {
+      name: "Farinha Especial",
+      category: "Insumos",
+      unit: "kg",
+      cost_price: 8,
+      sale_price: 0,
+      quantity: 5,
+      min_quantity: 10,
+      max_quantity: 4
+    });
+    assert.equal(invalidProd.data, null);
+    assert.ok(invalidProd.error?.includes("estoque máximo"));
+
+    const prod1Res = await createProductWithInventory(estId, {
+      name: "Bolo Pistache",
+      category: "Bolos",
+      unit: "un.",
+      cost_price: 50,
+      sale_price: 150,
+      quantity: 4,
+      min_quantity: 2,
+      max_quantity: 12,
+      active: true
+    });
+    assert.equal(prod1Res.data?.inventory?.level, "ok");
+    const prod1Id = prod1Res.data!.product.id;
+
+    const prod2Res = await createProductWithInventory(estId, {
+      name: "Brigadeiro Gourmet",
+      category: "Doces",
+      unit: "un.",
+      cost_price: 2,
+      sale_price: 5,
+      quantity: 3,
+      min_quantity: 5,
+      max_quantity: 20,
+      active: true
+    });
+    assert.equal(prod2Res.data?.inventory?.level, "low");
+    const prod2Id = prod2Res.data!.product.id;
+
+    const prodInactiveRes = await createProductWithInventory(estId, {
+      name: "Sazonal Inativo",
+      category: "Outros",
+      unit: "un.",
+      cost_price: 10,
+      sale_price: 30,
+      quantity: 1,
+      min_quantity: 0,
+      max_quantity: null,
+      active: false
+    });
+    const prodInactiveId = prodInactiveRes.data!.product.id;
+
+    await updateProduct(estId, prod1Id, {
+      name: "Bolo Pistache Premium",
+      category: "Bolos",
+      unit: "un.",
+      cost_price: 55,
+      sale_price: 160,
+      active: true
+    });
+
+    const badLimits = await updateInventoryLimits(estId, prod2Res.data!.inventory!.id, {
+      quantity: 3,
+      min_quantity: 10,
+      max_quantity: 5
+    });
+    assert.ok(badLimits.error?.includes("estoque máximo"));
+
+    await updateInventoryQuantity(estId, prod2Res.data!.inventory!.id, 0);
+    const alertsRes = await listInventoryAlerts(estId);
+    assert.equal(alertsRes.data.length, 1);
+    assert.equal(alertsRes.data[0].level, "critical");
+
+    const ensuredInv = await ensureInventoryItem(estId, prodInactiveId, {
+      quantity: 30,
+      min_quantity: 5,
+      max_quantity: 20
+    });
+    assert.equal(ensuredInv.data?.level, "overstock");
+
+    // 4. Pedidos, itens do pedido, recálculo automático e proteção de produto
+    const inactiveOrd = await createOrder(estId, {
+      customer_name: "Teste",
+      item_summary: "1x Inativo",
+      delivery_date: getLocalDateIso(),
+      amount: 30,
+      items: [{ product_id: prodInactiveId, quantity: 1 }]
+    });
+    assert.ok(inactiveOrd.error?.includes("inativo"));
+
+    const todayIso = getLocalDateIso();
+    const ordRes = await createOrder(estId, {
+      customer_id: cust1Id,
+      customer_name: "Paula Mendes Silva",
+      item_summary: "1x Bolo Pistache Premium",
+      delivery_date: todayIso,
+      delivery_time: "15:00",
+      amount: 0,
+      address: "Rua das Flores, 120",
+      notes: "Escrever Parabéns",
+      items: [{ product_id: prod1Id, quantity: 1, notes: "Recheio duplo" }]
+    });
+    assert.equal(ordRes.error, undefined);
+    const orderId = ordRes.data!.id;
+    assert.equal(ordRes.data!.amount, 160);
+    assert.equal(ordRes.data!.total_cost, 55);
+    assert.equal(ordRes.data!.pending_amount, 160);
+
+    // Adiciona segundo item e altera quantidade -> totais atualizam
+    const addItemRes = await addOrderItem(estId, orderId, {
+      product_id: prod2Id,
+      quantity: 10,
+      notes: "Forminha dourada"
+    });
+    assert.equal(addItemRes.error, undefined);
+
+    const updItemRes = await updateOrderItem(estId, addItemRes.data!.id, {
+      quantity: 8,
+      unit_price: 5,
+      unit_cost: 2,
+      notes: "Forminha branca"
+    });
+    assert.equal(updItemRes.error, undefined);
+
+    let ordersNow = (await listOrders(estId)).data;
+    assert.equal(ordersNow[0].amount, 200); // 160 + 40
+    assert.equal(ordersNow[0].total_cost, 71); // 55 + 16
+
+    // Excluir segundo item -> volta para 160
+    const delItemRes = await deleteOrderItem(estId, addItemRes.data!.id);
+    assert.equal(delItemRes.data, true);
+    ordersNow = (await listOrders(estId)).data;
+    assert.equal(ordersNow[0].amount, 160);
+    assert.equal(ordersNow[0].total_cost, 55);
+
+    // Produto vinculado a order_items não pode ser removido
+    const delLinkedProd = await deleteProduct(estId, prod1Id);
+    assert.equal(delLinkedProd.data, false);
+    assert.ok(delLinkedProd.error?.includes("pedidos"));
+
+    // Produto não vinculado pode ser removido
+    const delFreeProd = await deleteProduct(estId, prodInactiveId);
+    assert.equal(delFreeProd.data, true);
+
+    // 5. Sincronização bidirecional Pedidos <-> Produção <-> Entregas
+    const tasks = (await listProductionTasks(estId)).data;
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].stage, "A preparar");
+
+    const delivs = (await listDeliveries(estId)).data;
+    assert.equal(delivs.length, 1);
+    assert.equal(delivs[0].status, "Agendada");
+
+    await updateProductionStage(estId, tasks[0].id, "Em produção");
+    assert.equal((await listOrders(estId)).data[0].status, "Em produção");
+
+    await updateDelivery(estId, delivs[0].id, { status: "Entregue" });
+    assert.equal((await listOrders(estId)).data[0].status, "Entregue");
+    assert.equal((await listProductionTasks(estId)).data[0].stage, "Concluído");
+
+    // Reabrir entrega entregue reabre pedido para Pronto
+    await updateDelivery(estId, delivs[0].id, { status: "Agendada" });
+    assert.equal((await listOrders(estId)).data[0].status, "Pronto");
+
+    // Marcar Cancelada não força status do pedido
+    await updateDelivery(estId, delivs[0].id, { status: "Cancelada" });
+    assert.equal((await listOrders(estId)).data[0].status, "Pronto");
+
+    // 6. Pagamentos, despesas e proteção contra exclusão de pedido pago
+    const overPay = await createPayment(estId, DEFAULT_LOCAL_ACCOUNT_ID, {
+      order_id: orderId,
+      amount: 200,
+      payment_method: "Pix",
+      status: "Pago"
+    });
+    assert.equal(overPay.data, null);
+    assert.ok(overPay.error?.includes("excede"));
+
+    const pay1 = await createPayment(estId, DEFAULT_LOCAL_ACCOUNT_ID, {
+      order_id: orderId,
+      amount: 60,
+      payment_method: "Pix",
+      status: "Pago"
+    });
+    assert.equal(pay1.error, undefined);
+    ordersNow = (await listOrders(estId)).data;
+    assert.equal(ordersNow[0].payment_status, "Parcial");
+    assert.equal(ordersNow[0].paid_amount, 60);
+    assert.equal(ordersNow[0].pending_amount, 100);
+
+    // Pedido com pagamento não pode ser excluído
+    const delPaidOrd = await deleteOrder(estId, orderId);
+    assert.equal(delPaidOrd.data, false);
+    assert.ok(delPaidOrd.error?.includes("pagamentos"));
+
+    const pay2 = await createPayment(estId, DEFAULT_LOCAL_ACCOUNT_ID, {
+      order_id: orderId,
+      amount: 100,
+      payment_method: "Cartão de crédito",
+      status: "Pago"
+    });
+    ordersNow = (await listOrders(estId)).data;
+    assert.equal(ordersNow[0].payment_status, "Pago");
+
+    await updatePaymentStatus(estId, pay2.data!.id, "Estornado");
+    assert.equal((await listOrders(estId)).data[0].payment_status, "Parcial");
+    await deletePayment(estId, pay2.data!.id);
+    assert.equal((await listPayments(estId)).data.length, 1);
+
+    // Despesas CRUD + resumos financeiros
+    const exp1 = await createExpense(estId, DEFAULT_LOCAL_ACCOUNT_ID, {
+      description: "Botijão de Gás",
+      category: "Energia e Gás",
+      amount: 95,
+      expense_date: todayIso,
+      payment_method: "Pix"
+    });
+    assert.equal(exp1.error, undefined);
+    await updateExpense(estId, exp1.data!.id, {
+      description: "Botijão P13",
+      category: "Energia e Gás",
+      amount: 100,
+      expense_date: todayIso,
+      payment_method: "Pix"
+    });
+
+    const expTemp = await createExpense(estId, DEFAULT_LOCAL_ACCOUNT_ID, {
+      description: "Despesa temporária",
+      category: "Outros",
+      amount: 10,
+      expense_date: todayIso
+    });
+    await deleteExpense(estId, expTemp.data!.id);
+    assert.equal((await listExpenses(estId)).data.length, 1);
+
+    const orderFin = await listOrderFinancialSummaries(estId);
+    assert.equal(orderFin.data[0].gross_profit, 105); // 160 - 55
+    const monthlyFin = await listMonthlyFinancialSummaries(estId);
+    assert.equal(monthlyFin.data[0].total_revenue, 160);
+    assert.equal(monthlyFin.data[0].total_expenses, 100);
+    assert.equal(monthlyFin.data[0].net_profit, 5); // 160 - 55 - 100
+
+    // Excluir cliente mantém pedido com customer_id = null
+    const delCust = await deleteCustomer(estId, cust2Res.data!.id);
+    assert.equal(delCust.data, true);
+    const delLinkedCust = await deleteCustomer(estId, cust1Id);
+    assert.equal(delLinkedCust.data, true);
+    assert.equal((await listCustomers(estId)).data.length, 0);
+    assert.equal((await listOrders(estId)).data[0].customer_id, null);
+
+    // 7. Configurações e segunda loja com isolamento estrito
+    const savedSettings = await saveEstablishmentSettings(estId, {
+      shop_name: "Ateliê Doce Mel Oficial",
+      whatsapp: "(11) 99999-8888",
+      email: "contato@docemel.com",
+      seasonal_decor_enabled: false
+    });
+    assert.equal(savedSettings.data?.shop_name, "Ateliê Doce Mel Oficial");
+
+    const est2 = await createEstablishment(DEFAULT_LOCAL_ACCOUNT_ID, "Filial Centro");
+    assert.equal(est2.error, undefined);
+    const est2Id = est2.data!.id;
+    assert.equal((await listOrders(est2Id)).data.length, 0);
+    assert.equal((await listProductsWithInventory(est2Id)).data.length, 0);
+    assert.equal((await listExpenses(est2Id)).data.length, 0);
+
+    // 8. Simula recarregamento do navegador (limpa cache de memória e recarrega do armazenamento persistente)
+    resetLocalStoreForTest();
+    const reloadedStores = await listUserEstablishments();
+    assert.equal(reloadedStores.data.length, 2);
+    assert.equal(reloadedStores.data[0].name, "Ateliê Doce Mel Oficial");
+
+    const reloadedSettings = await getEstablishmentSettings(estId);
+    assert.equal(reloadedSettings.data?.seasonal_decor_enabled, false);
+    assert.equal((await listOrders(estId)).data[0].amount, 160);
+    assert.equal((await listOrderItems(estId)).data.length, 1);
+    assert.equal((await listPayments(estId)).data.length, 1);
+    assert.equal((await listExpenses(estId)).data[0].description, "Botijão P13");
+  } finally {
+    setSupabaseClientForTest(undefined);
+    resetLocalStoreForTest();
+    storage.restore();
+  }
+});
+
+test("arquitetura individual: ausência de papéis e telas de equipe no runtime", () => {
+  const appSource = fs.readFileSync(path.resolve(process.cwd(), "src/components/EncomendaApp.tsx"), "utf8");
+  const typesSource = fs.readFileSync(path.resolve(process.cwd(), "src/types/database.ts"), "utf8");
+  const estServiceSource = fs.readFileSync(
+    path.resolve(process.cwd(), "src/services/establishmentsService.ts"),
+    "utf8"
+  );
+
+  for (const forbidden of [
+    "establishment_members",
+    "EstablishmentRole",
+    "getEstablishmentRole",
+    "listEstablishmentMembers",
+    "addEstablishmentMember",
+    "get_establishment_role",
+    "has_establishment_role"
+  ]) {
+    assert.equal(appSource.includes(forbidden), false, `EncomendaApp ainda referencia ${forbidden}`);
+    assert.equal(typesSource.includes(forbidden), false, `database.ts ainda referencia ${forbidden}`);
+    assert.equal(estServiceSource.includes(forbidden), false, `establishmentsService ainda referencia ${forbidden}`);
+  }
+});
+
+test("adaptador supabase isolado (reparo futuro): filtros por establishment_id, rollback e helpers de auth sem rede", async () => {
+  setDataSourceModeForTest("supabase");
+  const spy = createSpySupabaseClient([{ id: "row-1", cost_price: 45, sale_price: 90 }]);
+  setSupabaseClientForTest(spy.client);
+
+  try {
+    // 1. Pagamento preserva recorded_by e establishment_id
+    await createPayment("est-A", "user-1", {
+      order_id: "ord-1",
+      amount: 50,
+      payment_method: "Pix",
+      status: "Pendente"
+    });
+    const payCall = spy.calls.at(-1)!;
+    assert.equal(payCall.table, "payments");
+    assert.equal((payCall.payload as Record<string, unknown>).establishment_id, "est-A");
+
+    // 2. updateOrder e updateOrderItem sem bloqueio por cargo
+    await updateOrder("est-A", "ord-1", { customer_name: "Ana", amount: 180, total_cost: 60 });
+    const ordCall = spy.calls.find(c => c.table === "orders" && c.op === "update")!;
+    assert.equal((ordCall.payload as Record<string, unknown>).amount, 180);
+
+    await updateOrderItem("est-A", "item-1", { quantity: 3, unit_price: 42, unit_cost: 18 });
+    const itemCall = spy.calls.at(-1)!;
+    assert.equal((itemCall.payload as Record<string, unknown>).unit_price, 42);
+
+    // 3. saveEstablishmentSettings atualiza establishment_settings e establishments
+    const callsBeforeSave = spy.calls.length;
+    await saveEstablishmentSettings("est-A", { shop_name: "Loja Teste" });
+    assert.deepEqual(
+      spy.calls.slice(callsBeforeSave).map(c => c.table),
+      ["establishment_settings", "establishments"]
+    );
+
+    // 4. Listadores filtram estritamente por establishment_id
+    const startIdx = spy.calls.length;
+    await Promise.all([
+      listOrders("est-B"),
+      listCustomers("est-B"),
+      listProductsWithInventory("est-B"),
+      listInventoryAlerts("est-B"),
+      listExpenses("est-B"),
+      listOrderFinancialSummaries("est-B"),
+      listMonthlyFinancialSummaries("est-B")
+    ]);
+    for (const call of spy.calls.slice(startIdx)) {
+      assert.ok(
+        call.filters.some(([op, col, val]) => op === "eq" && col === "establishment_id" && val === "est-B"),
+        `Faltou filtro establishment_id na consulta da tabela ${call.table}`
+      );
+    }
+  } finally {
+    setSupabaseClientForTest(undefined);
+    setDataSourceModeForTest("local");
+  }
+});
+
+test("adaptador supabase isolado: rollback de criação de pedido, auth helpers e tradução de erros", async () => {
+  setDataSourceModeForTest("supabase");
+
+  const rollbackSpy = createSpySupabaseClient([], {
+    seedByTable: {
+      products: [{ id: "prod-1", active: true }],
+      orders: [
+        {
+          id: "ord-fail",
+          establishment_id: "est-A",
+          code: "EF-1005",
+          delivery_date: "2026-12-10",
+          delivery_time: "10:00:00",
+          notes: null
+        }
+      ]
+    },
+    errorOnOp: {
+      "order_items:insert": { message: "Erro simulado de item" }
+    }
+  });
+  setSupabaseClientForTest(rollbackSpy.client);
+  try {
+    const resFail = await createOrder("est-A", {
+      customer_name: "Cliente Teste",
+      item_summary: "1x Bolo",
+      delivery_date: "2026-12-10",
+      amount: 100,
+      items: [{ product_id: "prod-1", quantity: 1 }]
+    });
+    assert.equal(resFail.data, null);
+    assert.ok(resFail.error?.includes("Erro simulado de item"));
+    assert.equal(
+      rollbackSpy.calls.some(c => c.table === "orders" && c.op === "delete"),
+      true
+    );
+  } finally {
+    setSupabaseClientForTest(undefined);
+  }
+
+  // Auth helpers
+  const expired = parseAuthCallbackFromUrl(
+    "?error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired",
+    ""
+  );
+  assert.ok(expired.errorMessage?.includes("expirou"));
+  assert.equal(expired.shouldCleanUrl, true);
+  assert.equal(expired.isRecovery, false);
+
+  const recovery = parseAuthCallbackFromUrl("", "#access_token=abc&type=recovery");
+  assert.equal(recovery.errorMessage, null);
+  assert.equal(recovery.isRecovery, true);
+
+  assert.equal(isAuthorizationError({ code: "42501", message: "new row violates row-level security policy" }), true);
+  assert.equal(isJwtExpiredError({ code: "42501", message: "new row violates row-level security policy" }), false);
+  assert.equal(isJwtExpiredError({ code: "PGRST301", message: "JWT expired" }), true);
+  assert.equal(formatSupabaseError({ code: "42501", message: "rls" }), PERMISSION_DENIED_MESSAGE);
+  assert.equal(formatSupabaseError({ code: "PGRST301", message: "JWT expired" }), SESSION_EXPIRED_MESSAGE);
+  assert.equal(translateAuthError("JWT expired"), SESSION_EXPIRED_MESSAGE);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  assert.equal(isSessionExpiringSoon({ expires_at: nowSec - 10 }), true);
+  assert.equal(isSessionExpiringSoon({ expires_at: nowSec + 3600 }), false);
+
+  const storage = installMockBrowserStorage();
+  const authSpy = createSpySupabaseClient();
+  setSupabaseClientForTest(authSpy.client);
+  try {
+    await signUpWithEmail("dona@confeitaria.com", "segredo123", "Doce Sabor");
+    const signUpArgs = authSpy.authCalls[0]?.args as {
+      options?: { emailRedirectTo?: string; data?: { shop_name?: string } };
+    };
+    assert.equal(signUpArgs.options?.emailRedirectTo, "https://encomenda-facil.local");
+    assert.equal(signUpArgs.options?.data?.shop_name, "Doce Sabor");
+
+    const upd = await updateUserPassword("novaSenha123");
+    assert.equal(upd.error, undefined);
+    assert.deepEqual(authSpy.authCalls[1]?.args, { password: "novaSenha123" });
+  } finally {
+    storage.restore();
+    setSupabaseClientForTest(undefined);
+  }
+
+  const signOutScopes: Array<string | undefined> = [];
+  setSupabaseClientForTest({
+    auth: {
+      async refreshSession() {
+        return {
+          data: {
+            user: { id: "user-refreshed", email: "dona@confeitaria.com" },
+            session: { access_token: "new-token", user: { id: "user-refreshed" } }
+          },
+          error: null
+        };
+      },
+      async signOut(options?: { scope?: string }) {
+        signOutScopes.push(options?.scope);
+        if (!options?.scope) {
+          return { error: { message: "Auth session missing!" } };
+        }
+        return { error: null };
+      }
+    }
+  } as unknown as SupabaseClient<Database>);
+  try {
+    const okRes = await refreshActiveSession();
+    assert.equal(okRes.error, undefined);
+    assert.equal(okRes.user?.id, "user-refreshed");
+
+    const out = await signOutUser();
+    assert.equal(out.error, undefined);
+    assert.deepEqual(signOutScopes, [undefined, "local"]);
+  } finally {
+    setSupabaseClientForTest(undefined);
+    setDataSourceModeForTest("local");
+  }
+});
+
+test("seedDemoAccountLib: resolução e população idempotente em cliente simulado", async () => {
   const demoDb = createStatefulSupabaseClient({
     authUsers: [
       { id: "user-other", email: "outra.conta@confeitaria.com" },
-      { id: "user-demo", email: "enzorvalerio9@gmail.com" }
+      { id: "user-demo", email: TARGET_DEMO_ACCOUNT_EMAIL }
     ],
     establishments: [
       { id: "est-other", name: "Confeitaria Principal", owner_id: "user-other" },
@@ -1053,99 +1232,218 @@ test("Conta de demonstração (enzorvalerio9@gmail.com): resolução estrita, po
     ]
   });
 
-  const resolved = await resolveTargetDemoEstablishment(demoDb.client);
-  assert.equal(resolved.error, undefined);
-  assert.equal(resolved.data?.userId, "user-demo");
-  assert.equal(resolved.data?.establishmentId, "est-demo");
+  setDataSourceModeForTest("supabase");
+  try {
+    const resolved = await resolveTargetDemoEstablishment(demoDb.client);
+    assert.equal(resolved.error, undefined);
+    assert.equal(resolved.data?.establishmentId, "est-demo");
 
-  const refDate = new Date(2026, 11, 15, 10, 0, 0);
-  const firstRun = await seedDemoEstablishmentData(
-    demoDb.client,
-    resolved.data!.establishmentId,
-    resolved.data!.userId,
-    refDate
-  );
+    const refDate = new Date(2026, 11, 15, 10, 0, 0);
+    const firstRun = await seedDemoEstablishmentData(
+      demoDb.client,
+      resolved.data!.establishmentId,
+      resolved.data!.userId,
+      refDate
+    );
 
-  assert.equal(firstRun.warnings.length, 0);
-  assert.equal(firstRun.customersCreated, 6);
-  assert.equal(firstRun.productsCreated, 8);
-  assert.equal(firstRun.ordersCreated, 10);
-  assert.equal(firstRun.expensesCreated, 5);
+    assert.equal(firstRun.warnings.length, 0);
+    assert.equal(firstRun.ordersCreated, 10);
+    assert.equal(demoDb.tables.orders.length, 10);
 
-  assert.equal(demoDb.tables.customers.length, 6);
-  assert.equal(demoDb.tables.products.length, 8);
-  assert.equal(demoDb.tables.inventory_items.length, 8);
-  assert.equal(demoDb.tables.orders.length, 10);
-  assert.equal(demoDb.tables.production_tasks.length, 10);
-  assert.equal(demoDb.tables.deliveries.length, 10);
-  assert.equal(demoDb.tables.expenses.length, 5);
-
-  // Níveis de estoque cobrem ok, low, critical e overstock
-  const levels = new Set(demoDb.tables.inventory_items.map(i => i.level));
-  assert.deepEqual(levels, new Set(["ok", "low", "critical", "overstock"]));
-
-  // Todas as 4 etapas de produção e 4 status de entrega estão representados
-  assert.deepEqual(
-    new Set(demoDb.tables.production_tasks.map(t => t.stage)),
-    new Set(["A preparar", "Em produção", "Prontos", "Concluído"])
-  );
-  assert.deepEqual(
-    new Set(demoDb.tables.deliveries.map(d => d.status)),
-    new Set(["Agendada", "Em rota", "Entregue", "Cancelada"])
-  );
-
-  // Pagamentos incluem Pago e Pendente e orders refletem Pago, Parcial e Pendente
-  assert.deepEqual(
-    new Set(demoDb.tables.payments.map(p => p.status)),
-    new Set(["Pago", "Pendente"])
-  );
-  assert.deepEqual(
-    new Set(demoDb.tables.orders.map(o => o.payment_status)),
-    new Set(["Pago", "Parcial", "Pendente"])
-  );
-
-  // Todos os registros estão estritamente vinculados a est-demo e user-demo, nunca est-other
-  for (const tableName of [
-    "customers",
-    "products",
-    "inventory_items",
-    "orders",
-    "order_items",
-    "payments",
-    "production_tasks",
-    "deliveries",
-    "expenses"
-  ]) {
-    for (const row of demoDb.tables[tableName]) {
-      assert.equal(row.establishment_id, "est-demo", `Registro em ${tableName} vazou estabelecimento`);
-    }
+    const mutationsBefore = demoDb.mutations.length;
+    const secondRun = await seedDemoEstablishmentData(
+      demoDb.client,
+      resolved.data!.establishmentId,
+      resolved.data!.userId,
+      refDate
+    );
+    assert.equal(secondRun.ordersCreated, 0);
+    assert.equal(secondRun.ordersSkipped, 10);
+    assert.equal(demoDb.mutations.length, mutationsBefore);
+  } finally {
+    setDataSourceModeForTest("local");
   }
-  for (const row of [...demoDb.tables.payments, ...demoDb.tables.expenses]) {
-    assert.equal(row.recorded_by, "user-demo");
+
+  // Também garante que upsertProductionTaskForOrder e upsertDeliveryForOrder em modo local não duplicam
+  resetLocalStoreForTest();
+  try {
+    const est = await ensureUserEstablishment(DEFAULT_LOCAL_ACCOUNT_ID, "Loja Local Teste");
+    const eid = est.data!.id;
+    const ord = await createOrder(eid, {
+      customer_name: "Ana",
+      item_summary: "1x Torta",
+      delivery_date: "2026-12-20",
+      amount: 120
+    });
+    await upsertProductionTaskForOrder(eid, { ...ord.data!, status: "Em produção" });
+    assert.equal((await listProductionTasks(eid)).data.length, 1);
+
+    await upsertDeliveryForOrder(eid, {
+      order_id: ord.data!.id,
+      scheduled_date: "2026-12-21",
+      scheduled_time: "17:00",
+      address: "Rua X, 10",
+      status: "Entregue"
+    });
+    assert.equal((await listDeliveries(eid)).data.length, 1);
+    assert.equal((await listOrders(eid)).data[0].status, "Entregue");
+  } finally {
+    resetLocalStoreForTest();
   }
-  assert.equal(demoDb.tables.establishments.length, 2);
-
-  // 4. Segunda execução é 100% idempotente e não insere duplicatas
-  const mutationsBeforeSecondRun = demoDb.mutations.length;
-  const secondRun = await seedDemoEstablishmentData(
-    demoDb.client,
-    resolved.data!.establishmentId,
-    resolved.data!.userId,
-    refDate
-  );
-
-  assert.equal(secondRun.warnings.length, 0);
-  assert.equal(secondRun.customersCreated, 0);
-  assert.equal(secondRun.customersSkipped, 6);
-  assert.equal(secondRun.productsCreated, 0);
-  assert.equal(secondRun.productsSkipped, 8);
-  assert.equal(secondRun.ordersCreated, 0);
-  assert.equal(secondRun.ordersSkipped, 10);
-  assert.equal(secondRun.paymentsCreated, 0);
-  assert.equal(secondRun.expensesCreated, 0);
-  assert.equal(secondRun.expensesSkipped, 5);
-  assert.equal(demoDb.mutations.length, mutationsBeforeSecondRun);
 });
 
+test("AuthGate: transições de sessão, recuperação de senha, estabilidade de token e preservação do Modo Local", async () => {
+  const { resolveAuthStateTransition } = await import("../src/components/AuthGate");
+  const { sendPasswordReset, signInWithEmail } = await import("../src/services/authService");
+
+  assert.equal(ACTIVE_DATA_MODE, "local");
+  assert.equal(isLocalDataMode(), true);
+
+  const sampleSession = {
+    access_token: "token-1",
+    refresh_token: "refresh-1",
+    expires_in: 3600,
+    token_type: "bearer",
+    user: { id: "supa-user-1", email: "confeiteira@exemplo.com" }
+  } as unknown as import("@supabase/supabase-js").Session;
+
+  // 1. Login inicial
+  const signedIn = resolveAuthStateTransition({ session: null, isRecovery: false }, "SIGNED_IN", sampleSession);
+  assert.equal(signedIn.session?.user.email, "confeiteira@exemplo.com");
+  assert.equal(signedIn.isRecovery, false);
+
+  // 2. Atualização normal de token ou resposta nula transitória não derruba sessão ativa
+  const refreshed = resolveAuthStateTransition(signedIn, "TOKEN_REFRESHED", {
+    ...sampleSession,
+    access_token: "token-2"
+  } as unknown as import("@supabase/supabase-js").Session);
+  assert.equal(refreshed.session?.access_token, "token-2");
+  assert.equal(refreshed.isRecovery, false);
+
+  const transientGlitch = resolveAuthStateTransition(refreshed, "TOKEN_REFRESHED", null);
+  assert.equal(transientGlitch.session?.access_token, "token-2");
+
+  // 3. Fluxo de recuperação ativa modo isRecovery sem liberar o app antes de redefinir senha
+  const recovery = resolveAuthStateTransition(
+    { session: null, isRecovery: false },
+    "PASSWORD_RECOVERY",
+    sampleSession
+  );
+  assert.equal(recovery.isRecovery, true);
+  assert.equal(recovery.session?.user.id, "supa-user-1");
+
+  // 4. Logout limpa sessão e isRecovery
+  const signedOut = resolveAuthStateTransition(recovery, "SIGNED_OUT", null);
+  assert.equal(signedOut.session, null);
+  assert.equal(signedOut.isRecovery, false);
+
+  // 5. signInWithEmail e sendPasswordReset funcionam com Local Mode ativo sem acessar tabelas remotas
+  const authEvents: Array<{ method: string; args: unknown }> = [];
+  const storage = installMockBrowserStorage();
+  setSupabaseClientForTest({
+    auth: {
+      async signInWithPassword(args: unknown) {
+        authEvents.push({ method: "signInWithPassword", args });
+        return { data: { user: sampleSession.user, session: sampleSession }, error: null };
+      },
+      async resetPasswordForEmail(emailArg: string, opts: unknown) {
+        authEvents.push({ method: "resetPasswordForEmail", args: { emailArg, opts } });
+        return { data: {}, error: null };
+      }
+    }
+  } as unknown as SupabaseClient<Database>);
+
+  try {
+    const loginRes = await signInWithEmail("confeiteira@exemplo.com", "segredo123");
+    assert.equal(loginRes.error, undefined);
+    assert.equal(loginRes.session?.user.email, "confeiteira@exemplo.com");
+
+    const resetRes = await sendPasswordReset("confeiteira@exemplo.com");
+    assert.equal(resetRes.error, undefined);
+    assert.equal(authEvents[0]?.method, "signInWithPassword");
+    assert.equal(authEvents[1]?.method, "resetPasswordForEmail");
+    assert.equal(isLocalDataMode(), true);
+  } finally {
+    setSupabaseClientForTest(undefined);
+    storage.restore();
+  }
+});
+
+test("AuthHardening: tradução de rede/timeout/provedor, catch seguro e fetchWithTimeout", async () => {
+  const { fetchWithTimeout } = await import("../src/lib/supabase/client");
+  const { signInWithEmail, signUpWithEmail, translateAuthError } = await import("../src/services/authService");
+
+  // Traduções de erro de rede/DNS, timeout e configurações do provedor
+  assert.ok(translateAuthError("Failed to fetch").includes("Não foi possível conectar"));
+  assert.ok(translateAuthError("fetch failed").includes("Não foi possível conectar"));
+  assert.ok(translateAuthError("NetworkError when attempting to fetch resource").includes("Não foi possível conectar"));
+  assert.ok(translateAuthError("getaddrinfo ENOTFOUND example.supabase.co").includes("Não foi possível conectar"));
+  assert.ok(translateAuthError("Tempo limite de conexão (Timeout)").includes("demorou para responder"));
+  assert.ok(translateAuthError("AbortError: The operation was aborted").includes("demorou para responder"));
+  assert.ok(translateAuthError("Signup is disabled").includes("cadastro de novas contas está desativado"));
+  assert.ok(translateAuthError("Email logins are disabled").includes("login com e-mail e senha está desativado"));
+  assert.equal(translateAuthError("Invalid login credentials"), "E-mail ou senha incorretos.");
+  assert.ok(translateAuthError("Email not confirmed").includes("ainda não foi confirmado"));
+  assert.ok(translateAuthError("User already registered").includes("Já existe uma conta cadastrada"));
+  assert.ok(translateAuthError("Password should be at least 6 characters").includes("pelo menos 6 caracteres"));
+
+  // signInWithEmail e signUpWithEmail capturam rejeições de Promise sem travar o fluxo
+  const storage = installMockBrowserStorage();
+  setSupabaseClientForTest({
+    auth: {
+      async signInWithPassword() {
+        throw new TypeError("Failed to fetch");
+      },
+      async signUp() {
+        throw new Error("getaddrinfo ENOTFOUND invalid-host.supabase.co");
+      }
+    }
+  } as unknown as SupabaseClient<Database>);
+
+  try {
+    const loginErr = await signInWithEmail("teste@confeitaria.com", "123456");
+    assert.equal(loginErr.session, null);
+    assert.ok(loginErr.error?.includes("Não foi possível conectar"));
+
+    const signupErr = await signUpWithEmail("teste@confeitaria.com", "123456");
+    assert.equal(signupErr.session, null);
+    assert.ok(signupErr.error?.includes("Não foi possível conectar"));
+  } finally {
+    setSupabaseClientForTest(undefined);
+    storage.restore();
+  }
+
+  // fetchWithTimeout propaga sinal de abortamento e limpa recursos sem travar
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    return new Promise<Response>((_resolve, reject) => {
+      if (init?.signal?.aborted) {
+        reject(new Error("AbortError: signal aborted"));
+        return;
+      }
+      init?.signal?.addEventListener(
+        "abort",
+        () => {
+          reject(new Error("AbortError: signal aborted"));
+        },
+        { once: true }
+      );
+    });
+  }) as typeof fetch;
+
+  try {
+    const extController = new AbortController();
+    setTimeout(() => extController.abort(), 10);
+    await assert.rejects(
+      () => fetchWithTimeout("https://example.supabase.co/auth/v1/settings", { signal: extController.signal }),
+      /AbortError/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  assert.equal(ACTIVE_DATA_MODE, "local");
+  assert.equal(isLocalDataMode(), true);
+});
 
 

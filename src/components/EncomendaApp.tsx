@@ -4,14 +4,13 @@ import {
   Settings, Search, Bell, Plus, Download, ChevronDown, CalendarDays, Clock3,
   TrendingUp, ArrowUpRight, MoreHorizontal, Menu, X, CakeSlice, AlertTriangle,
   CheckCircle2, CircleDollarSign, ShoppingBag, CalendarCheck, Filter,
-  Phone, Store, UserRound, Save, PackageCheck, Sparkles, LogOut, Copy,
-  Pencil, Check, ArrowLeftRight
+  Phone, Store, HardDrive, Save, PackageCheck, Sparkles,
+  Pencil, Check, ArrowLeftRight, LogOut
 } from "lucide-react";
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid,
   BarChart, Bar, PieChart, Pie, Cell
 } from "recharts";
-import type { User } from "@supabase/supabase-js";
 import {
   addDaysIso,
   computeDashboardMetrics,
@@ -27,7 +26,7 @@ import {
   type DashboardSalesRange,
   type ReportPeriodKey
 } from "../lib/analytics";
-import { getSupabaseClient, isSupabaseConfigured } from "../lib/supabase/client";
+import { DEFAULT_LOCAL_ACCOUNT_ID } from "../lib/dataMode";
 import type {
   CustomerRecord,
   DeliveryRecord,
@@ -47,9 +46,9 @@ import type {
 } from "../types/database";
 import {
   createEstablishment,
-  createOrder as createSupabaseOrder,
+  createOrder,
+  ensureInventoryItem,
   ensureUserEstablishment,
-  getEstablishmentRole,
   getEstablishmentSettings,
   listCustomers,
   listDeliveries,
@@ -58,24 +57,18 @@ import {
   listMonthlyFinancialSummaries,
   listOrderFinancialSummaries,
   listOrderItems,
-  listOrders as listSupabaseOrders,
+  listOrders,
   listPayments,
   listProductionTasks,
   listProductsWithInventory,
   listUserEstablishments,
   orderStatusToProductionStage,
-  parseAuthCallbackFromUrl,
   productionStageToOrderStatus,
   saveEstablishmentSettings,
-  sendPasswordReset,
-  signInWithEmail,
-  signOutUser,
-  signUpWithEmail,
   updateDelivery,
   updateInventoryQuantity,
-  updateOrderStatus as updateSupabaseOrderStatus,
+  updateOrderStatus,
   updateProductionStage,
-  updateUserPassword,
   upsertProductionTaskForOrder,
   type NewOrderItemInput,
   type ProductWithInventory
@@ -175,7 +168,11 @@ const REPORT_PERIOD_LABELS: Record<ReportPeriodKey, string> = {
 };
 
 const money = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-const dateBR = (s: string) => new Date(s + "T12:00:00").toLocaleDateString("pt-BR");
+const dateBR = (s?: string | null) => {
+  if (!s) return "-";
+  const parsed = s.includes("T") ? new Date(s) : new Date(`${s}T12:00:00`);
+  return Number.isNaN(parsed.getTime()) ? String(s) : parsed.toLocaleDateString("pt-BR");
+};
 
 const customerAvatarTones = ["tone-cream", "tone-caramel", "tone-beige"] as const;
 
@@ -258,7 +255,15 @@ function Metric({
   );
 }
 
-export default function EncomendaApp() {
+type EncomendaAppProps = {
+  authenticatedEmail?: string | null;
+  onSignOut?: () => Promise<void> | void;
+};
+
+export default function EncomendaApp({
+  authenticatedEmail = null,
+  onSignOut
+}: EncomendaAppProps = {}) {
   const [page, setPage] = useState<Page>("Dashboard");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -317,44 +322,51 @@ export default function EncomendaApp() {
   const [editingStockId, setEditingStockId] = useState<string | null>(null);
   const [editingStockQty, setEditingStockQty] = useState("");
   const [savingStockId, setSavingStockId] = useState<string | null>(null);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [busyProductionId, setBusyProductionId] = useState<string | null>(null);
+  const [busyDeliveryId, setBusyDeliveryId] = useState<string | null>(null);
+  const [settingsBusy, setSettingsBusy] = useState(false);
 
   const [newShopName, setNewShopName] = useState("");
   const [creatingShopBusy, setCreatingShopBusy] = useState(false);
   const [switchingStoreBusy, setSwitchingStoreBusy] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
-  const [authChecking, setAuthChecking] = useState(isSupabaseConfigured);
-  const [sessionUser, setSessionUser] = useState<User | null>(null);
   const [establishments, setEstablishments] = useState<Establishment[]>([]);
   const [establishmentId, setEstablishmentId] = useState<string | null>(null);
-  const [schemaMissing, setSchemaMissing] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
-
-  const [authMode, setAuthMode] = useState<"login" | "signup" | "reset">("login");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authShopName, setAuthShopName] = useState("");
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState("");
-  const [authInfo, setAuthInfo] = useState("");
-
-  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
-  const [newRecoveryPassword, setNewRecoveryPassword] = useState("");
-  const [confirmRecoveryPassword, setConfirmRecoveryPassword] = useState("");
-  const [recoveryBusy, setRecoveryBusy] = useState(false);
-  const [recoveryError, setRecoveryError] = useState("");
+  const [bootLoadedOnce, setBootLoadedOnce] = useState(false);
 
   const [stockMovementOpen, setStockMovementOpen] = useState(false);
   const [productionTaskModalOpen, setProductionTaskModalOpen] = useState(false);
   const [productionSyncBusy, setProductionSyncBusy] = useState(false);
 
-  const loadedKeyRef = useRef<string | null>(null);
+  const establishmentIdRef = useRef<string | null>(null);
+  const workspaceErrorRef = useRef<string>("");
+  const inFlightPromiseRef = useRef<Promise<boolean> | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const updateEstablishmentIdState = (nextId: string | null) => {
+    establishmentIdRef.current = nextId;
+    setEstablishmentId(nextId);
+  };
+
+  const updateWorkspaceErrorState = (nextError: string) => {
+    workspaceErrorRef.current = nextError;
+    setWorkspaceError(nextError);
+  };
 
   const activeShopName = shopName.trim() || DEFAULT_SETTINGS.shopName;
   const brandInitials = useMemo(() => getBrandInitials(activeShopName), [activeShopName]);
+  const activeEstablishment = useMemo(
+    () => establishments.find(item => item.id === establishmentId) ?? null,
+    [establishments, establishmentId]
+  );
+  const activeAccountId = activeEstablishment?.owner_id ?? DEFAULT_LOCAL_ACCOUNT_ID;
 
-  const fetchOperationalData = async (estId: string) => {
+  const fetchOperationalData = async (estId: string): Promise<void> => {
     const [
       ordersRes,
       itemsRes,
@@ -368,7 +380,7 @@ export default function EncomendaApp() {
       expensesRes,
       monthlyFinRes
     ] = await Promise.all([
-      listSupabaseOrders(estId),
+      listOrders(estId),
       listOrderItems(estId),
       listPayments(estId),
       listProductionTasks(estId),
@@ -381,24 +393,18 @@ export default function EncomendaApp() {
       listMonthlyFinancialSummaries(estId)
     ]);
 
-    if (
-      ordersRes.schemaMissing ||
-      itemsRes.schemaMissing ||
-      paymentsRes.schemaMissing ||
-      tasksRes.schemaMissing ||
-      deliveriesRes.schemaMissing
-    ) {
-      setSchemaMissing(true);
-      return;
+    const coreLoadError =
+      ordersRes.error ??
+      customersRes.error ??
+      productsRes.error ??
+      tasksRes.error ??
+      deliveriesRes.error ??
+      "";
+    if (coreLoadError) {
+      updateWorkspaceErrorState(coreLoadError);
     }
 
-    if (ordersRes.error) {
-      setWorkspaceError(ordersRes.error);
-      setOrders([]);
-    } else {
-      setOrders(ordersRes.data);
-    }
-
+    setOrders(ordersRes.error ? [] : ordersRes.data);
     setOrderItems(itemsRes.error ? [] : itemsRes.data);
     setPayments(paymentsRes.error ? [] : paymentsRes.data);
     setProductionTasks(tasksRes.error ? [] : tasksRes.data);
@@ -412,38 +418,23 @@ export default function EncomendaApp() {
   };
 
   const refreshWorkspaceData = async () => {
-    if (!establishmentId) return;
-    await fetchOperationalData(establishmentId);
+    const activeEstId = establishmentIdRef.current ?? establishmentId;
+    if (!activeEstId) return;
+    await fetchOperationalData(activeEstId);
   };
 
-  const loadEstablishmentData = async (est: Establishment, userIdOverride?: string) => {
-    setEstablishmentId(est.id);
-    setSchemaMissing(false);
-    setWorkspaceError("");
+  const loadEstablishmentData = async (est: Establishment): Promise<boolean> => {
+    updateWorkspaceErrorState("");
     setSelectedOrderId(null);
 
-    const [roleRes, settingsRes] = await Promise.all([
-      getEstablishmentRole(est.id),
-      getEstablishmentSettings(est.id)
-    ]);
-
-    if (roleRes.schemaMissing || settingsRes.schemaMissing) {
-      setSchemaMissing(true);
-      return;
+    const settingsRes = await getEstablishmentSettings(est.id);
+    if (settingsRes.error) {
+      updateWorkspaceErrorState(settingsRes.error);
+      return false;
     }
 
-    const activeUserId = userIdOverride ?? sessionUser?.id;
-    if (!roleRes.data) {
-      if (activeUserId) {
-        clearSavedEstablishmentId(activeUserId);
-      }
-      setWorkspaceError("Você não possui acesso ativo a este estabelecimento.");
-      return;
-    }
-
-    if (activeUserId) {
-      saveActiveEstablishmentId(activeUserId, est.id);
-    }
+    updateEstablishmentIdState(est.id);
+    saveActiveEstablishmentId(DEFAULT_LOCAL_ACCOUNT_ID, est.id);
 
     if (settingsRes.data) {
       setShopName(settingsRes.data.shop_name);
@@ -458,154 +449,96 @@ export default function EncomendaApp() {
     }
 
     await fetchOperationalData(est.id);
+    return true;
   };
 
-  const loadSupabaseWorkspace = async (user: User, preferredEstablishmentId?: string) => {
-    setSyncBusy(true);
-    setWorkspaceError("");
-    try {
-      const metadataShopName =
-        typeof user.user_metadata?.shop_name === "string" && user.user_metadata.shop_name.trim()
-          ? user.user_metadata.shop_name.trim()
-          : DEFAULT_SETTINGS.shopName;
-
-      const listRes = await listUserEstablishments();
-      if (listRes.schemaMissing) {
-        setSchemaMissing(true);
-        setEstablishmentId(null);
-        setEstablishments([]);
-        return;
-      }
-      if (listRes.error) {
-        setWorkspaceError(listRes.error);
-        setEstablishmentId(null);
-        return;
-      }
-
-      let userStores = listRes.data;
-      if (userStores.length === 0) {
-        const createdRes = await ensureUserEstablishment(user.id, metadataShopName);
-        if (createdRes.schemaMissing) {
-          setSchemaMissing(true);
-          setEstablishmentId(null);
-          return;
-        }
-        if (createdRes.error || !createdRes.data) {
-          setWorkspaceError(createdRes.error ?? "Não foi possível carregar o estabelecimento.");
-          setEstablishmentId(null);
-          return;
-        }
-        userStores = [createdRes.data];
-      }
-
-      setEstablishments(userStores);
-
-      const candidateId = preferredEstablishmentId ?? readSavedEstablishmentId(user.id);
-      const validSavedStore = candidateId ? userStores.find(e => e.id === candidateId) : undefined;
-      if (candidateId && !validSavedStore) {
-        clearSavedEstablishmentId(user.id);
-      }
-
-      const target = validSavedStore ?? userStores[0];
-      await loadEstablishmentData(target, user.id);
-    } finally {
-      setSyncBusy(false);
+  const loadLocalWorkspace = async (preferredEstablishmentId?: string): Promise<boolean> => {
+    if (!preferredEstablishmentId && inFlightPromiseRef.current) {
+      return inFlightPromiseRef.current;
     }
+
+    setSyncBusy(true);
+    updateWorkspaceErrorState("");
+
+    const run = (async (): Promise<boolean> => {
+      try {
+        const listRes = await listUserEstablishments();
+        if (listRes.error) {
+          updateWorkspaceErrorState(listRes.error);
+          updateEstablishmentIdState(null);
+          return false;
+        }
+
+        let stores = listRes.data;
+        if (stores.length === 0) {
+          const createdRes = await ensureUserEstablishment(
+            DEFAULT_LOCAL_ACCOUNT_ID,
+            DEFAULT_SETTINGS.shopName
+          );
+          if (createdRes.error || !createdRes.data) {
+            updateWorkspaceErrorState(
+              createdRes.error ?? "Não foi possível inicializar o estabelecimento local."
+            );
+            updateEstablishmentIdState(null);
+            return false;
+          }
+          stores = [createdRes.data];
+        }
+
+        setEstablishments(stores);
+
+        const candidateId =
+          preferredEstablishmentId ?? readSavedEstablishmentId(DEFAULT_LOCAL_ACCOUNT_ID);
+        const validSavedStore = candidateId ? stores.find(e => e.id === candidateId) : undefined;
+        if (candidateId && !validSavedStore) {
+          clearSavedEstablishmentId(DEFAULT_LOCAL_ACCOUNT_ID);
+        }
+
+        const target = validSavedStore ?? stores[0];
+        return await loadEstablishmentData(target);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Erro inesperado ao carregar dados locais.";
+        updateWorkspaceErrorState(message);
+        updateEstablishmentIdState(null);
+        return false;
+      } finally {
+        inFlightPromiseRef.current = null;
+        setBootLoadedOnce(true);
+        setSyncBusy(false);
+      }
+    })();
+
+    inFlightPromiseRef.current = run;
+    return run;
   };
 
   useEffect(() => {
-    const client = getSupabaseClient();
-    if (!client) {
-      setAuthChecking(false);
-      return;
-    }
+    void loadLocalWorkspace();
+  }, []);
 
-    if (typeof window !== "undefined") {
-      const callbackInfo = parseAuthCallbackFromUrl(window.location.search, window.location.hash);
-      if (callbackInfo.errorMessage) {
-        setAuthError(callbackInfo.errorMessage);
-        setAuthMode("login");
-        window.history.replaceState({}, document.title, window.location.pathname);
-      }
-      if (callbackInfo.isRecovery) {
-        setPasswordRecoveryMode(true);
-      }
-    }
-
-    let active = true;
-    client.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      const user = data.session?.user ?? null;
-      setSessionUser(user);
-      setAuthChecking(false);
-      if (user && loadedKeyRef.current !== user.id) {
-        loadedKeyRef.current = user.id;
-        void loadSupabaseWorkspace(user);
-      }
-    });
-
-    const { data: subscription } = client.auth.onAuthStateChange((event, session) => {
-      if (!active) return;
-      const user = session?.user ?? null;
-      setSessionUser(user);
-      setAuthChecking(false);
-
-      if (event === "PASSWORD_RECOVERY") {
-        setPasswordRecoveryMode(true);
-        setRecoveryError("");
-        if (typeof window !== "undefined" && (window.location.hash || window.location.search)) {
-          window.history.replaceState({}, document.title, window.location.pathname);
-        }
-      }
-
-      if (user) {
-        if (loadedKeyRef.current !== user.id) {
-          loadedKeyRef.current = user.id;
-          void loadSupabaseWorkspace(user);
-        }
-      } else {
-        loadedKeyRef.current = null;
-        setPasswordRecoveryMode(false);
-        setNewRecoveryPassword("");
-        setConfirmRecoveryPassword("");
-        setRecoveryError("");
-        setEstablishmentId(null);
-        setEstablishments([]);
-        setSchemaMissing(false);
-        setWorkspaceError("");
-        setOrders([]);
-        setOrderItems([]);
-        setPayments([]);
-        setProductionTasks([]);
-        setDeliveries([]);
-        setDbCustomers([]);
-        setDbProducts([]);
-        setInventoryAlerts([]);
-        setExpenses([]);
-        setMonthlySummaries([]);
-        setOrderSummaries([]);
-        setSelectedOrderId(null);
-        setDeliveryModalOpen(false);
-        setEditingDelivery(null);
-        setProductModalOpen(false);
-        setEditingProduct(null);
-        setCustomerModalOpen(false);
-        setEditingCustomer(null);
-        setExpenseModalOpen(false);
-        setEditingExpense(null);
-        setShopName(DEFAULT_SETTINGS.shopName);
-        setWhatsapp("");
-        setEmail("");
-        setSeasonalDecorEnabled(SHOW_SEASONAL_DECOR);
+  useEffect(() => {
+    if (!profileMenuOpen || typeof document === "undefined") return;
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (profileMenuRef.current && target && !profileMenuRef.current.contains(target)) {
         setProfileMenuOpen(false);
       }
-    });
-
-    return () => {
-      active = false;
-      subscription.subscription.unsubscribe();
     };
-  }, []);
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("touchstart", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("touchstart", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [profileMenuOpen]);
 
   useEffect(() => {
     document.title = `${activeShopName} — Gestão para confeitarias`;
@@ -622,9 +555,47 @@ export default function EncomendaApp() {
     [orders, search, dateFilter, statusFilter]
   );
 
-  const notify = (message: string) => {
+  const showToastMessage = (message: string) => {
     setToast(message);
-    window.setTimeout(() => setToast(""), 2600);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast("");
+      toastTimerRef.current = null;
+    }, 3400);
+  };
+
+  const notify = (message: string) => {
+    showToastMessage(message);
+  };
+
+  const openEstablishmentAction = (openFn: () => void) => {
+    setMobileOpen(false);
+    setProfileMenuOpen(false);
+
+    if (establishmentIdRef.current) {
+      openFn();
+      return;
+    }
+
+    if (workspaceErrorRef.current) {
+      notify(workspaceErrorRef.current);
+      return;
+    }
+
+    if (syncBusy) {
+      notify("Carregando dados do estabelecimento, aguarde um instante.");
+      return;
+    }
+
+    void loadLocalWorkspace().then(ok => {
+      if (ok) {
+        openFn();
+      } else if (workspaceErrorRef.current) {
+        notify(workspaceErrorRef.current);
+      }
+    });
   };
 
 
@@ -677,7 +648,7 @@ export default function EncomendaApp() {
   };
 
   const advanceOrderStatus = async (order: OrderRecord) => {
-    if (order.status === "Entregue") return;
+    if (order.status === "Entregue" || busyOrderId === order.id) return;
     const next: OrderStatus =
       order.status === "Confirmado"
         ? "Em produção"
@@ -685,16 +656,21 @@ export default function EncomendaApp() {
         ? "Pronto"
         : "Entregue";
 
-    if (!establishmentId || schemaMissing) return;
+    if (!establishmentId) return;
 
-    const res = await updateSupabaseOrderStatus(establishmentId, order.id, next);
-    if (res.error) {
-      notify(`Erro ao atualizar no Supabase: ${res.error}`);
-      return;
+    setBusyOrderId(order.id);
+    try {
+      const res = await updateOrderStatus(establishmentId, order.id, next);
+      if (res.error) {
+        notify(`Erro ao atualizar pedido: ${res.error}`);
+        return;
+      }
+
+      await refreshWorkspaceData();
+      notify(`Pedido ${order.code} atualizado: ${next}.`);
+    } finally {
+      setBusyOrderId(null);
     }
-
-    await refreshWorkspaceData();
-    notify(`Pedido ${order.code} atualizado: ${next}.`);
   };
 
   const moveProductionCard = async (
@@ -703,35 +679,40 @@ export default function EncomendaApp() {
     task?: ProductionTaskRecord
   ) => {
     const currentStage: ProductionStage = task?.stage ?? orderStatusToProductionStage(order.status);
-    if (currentStage === targetStage) return;
+    if (currentStage === targetStage || busyProductionId === order.id) return;
 
-    if (!establishmentId || schemaMissing) return;
+    if (!establishmentId) return;
 
-    if (task) {
-      const res = await updateProductionStage(establishmentId, task.id, targetStage);
-      if (res.error) {
-        notify(`Erro ao atualizar produção: ${res.error}`);
-        return;
+    setBusyProductionId(order.id);
+    try {
+      if (task) {
+        const res = await updateProductionStage(establishmentId, task.id, targetStage);
+        if (res.error) {
+          notify(`Erro ao atualizar produção: ${res.error}`);
+          return;
+        }
+      } else {
+        const nextStatus: OrderStatus = productionStageToOrderStatus(targetStage);
+        const upsertRes = await upsertProductionTaskForOrder(establishmentId, {
+          ...order,
+          status: nextStatus
+        });
+        if (upsertRes.error) {
+          notify(`Erro ao registrar tarefa de produção: ${upsertRes.error}`);
+          return;
+        }
+        const statusRes = await updateOrderStatus(establishmentId, order.id, nextStatus);
+        if (statusRes.error) {
+          notify(`Erro ao sincronizar status do pedido: ${statusRes.error}`);
+          return;
+        }
       }
-    } else {
-      const nextStatus: OrderStatus = productionStageToOrderStatus(targetStage);
-      const upsertRes = await upsertProductionTaskForOrder(establishmentId, {
-        ...order,
-        status: nextStatus
-      });
-      if (upsertRes.error) {
-        notify(`Erro ao registrar tarefa de produção: ${upsertRes.error}`);
-        return;
-      }
-      const statusRes = await updateSupabaseOrderStatus(establishmentId, order.id, nextStatus);
-      if (statusRes.error) {
-        notify(`Erro ao sincronizar status do pedido: ${statusRes.error}`);
-        return;
-      }
+
+      await refreshWorkspaceData();
+      notify(`Pedido ${order.code} movido para: ${targetStage}.`);
+    } finally {
+      setBusyProductionId(null);
     }
-
-    await refreshWorkspaceData();
-    notify(`Pedido ${order.code} movido para: ${targetStage}.`);
   };
 
   const syncPendingProductionTasks = async () => {
@@ -742,7 +723,7 @@ export default function EncomendaApp() {
       return;
     }
 
-    if (!establishmentId || schemaMissing) return;
+    if (!establishmentId) return;
     setProductionSyncBusy(true);
     try {
       const results = await Promise.all(
@@ -761,34 +742,55 @@ export default function EncomendaApp() {
   };
 
   const advanceDeliveryRow = async (delivery: DeliveryRecord) => {
-    if (delivery.status === "Entregue" || delivery.status === "Cancelada") return;
-    const nextStatus: DeliveryStatus = delivery.status === "Agendada" ? "Em rota" : "Entregue";
-
-    if (!establishmentId || schemaMissing) return;
-
-    const res = await updateDelivery(establishmentId, delivery.id, { status: nextStatus });
-    if (res.error) {
-      notify(`Erro ao atualizar entrega: ${res.error}`);
+    if (
+      delivery.status === "Entregue" ||
+      delivery.status === "Cancelada" ||
+      busyDeliveryId === delivery.id
+    ) {
       return;
     }
+    const nextStatus: DeliveryStatus = delivery.status === "Agendada" ? "Em rota" : "Entregue";
 
-    await refreshWorkspaceData();
-    notify(`Entrega atualizada: ${nextStatus}.`);
+    if (!establishmentId) return;
+
+    setBusyDeliveryId(delivery.id);
+    try {
+      const res = await updateDelivery(establishmentId, delivery.id, { status: nextStatus });
+      if (res.error) {
+        notify(`Erro ao atualizar entrega: ${res.error}`);
+        return;
+      }
+
+      await refreshWorkspaceData();
+      notify(`Entrega atualizada: ${nextStatus}.`);
+    } finally {
+      setBusyDeliveryId(null);
+    }
   };
 
   const reopenDeliveryRow = async (delivery: DeliveryRecord) => {
-    if (delivery.status !== "Entregue" && delivery.status !== "Cancelada") return;
-
-    if (!establishmentId || schemaMissing) return;
-
-    const res = await updateDelivery(establishmentId, delivery.id, { status: "Agendada" });
-    if (res.error) {
-      notify(`Erro ao reabrir entrega: ${res.error}`);
+    if (
+      (delivery.status !== "Entregue" && delivery.status !== "Cancelada") ||
+      busyDeliveryId === delivery.id
+    ) {
       return;
     }
 
-    await refreshWorkspaceData();
-    notify("Entrega reaberta como Agendada.");
+    if (!establishmentId) return;
+
+    setBusyDeliveryId(delivery.id);
+    try {
+      const res = await updateDelivery(establishmentId, delivery.id, { status: "Agendada" });
+      if (res.error) {
+        notify(`Erro ao reabrir entrega: ${res.error}`);
+        return;
+      }
+
+      await refreshWorkspaceData();
+      notify("Entrega reaberta como Agendada.");
+    } finally {
+      setBusyDeliveryId(null);
+    }
   };
 
   const exportCSV = () => {
@@ -799,12 +801,12 @@ export default function EncomendaApp() {
         o.customer_name,
         o.item_summary,
         o.delivery_date,
-        o.delivery_time.slice(0, 5),
+        (o.delivery_time ?? "10:00").slice(0, 5),
         String(o.amount),
         o.status,
         o.payment_status,
         String(o.paid_amount),
-        String(o.pending_amount)
+        String(o.pending_amount ?? 0)
       ])
     ];
     const csv = rows.map(r => r.map(v => `"${String(v).replaceAll('"', '""')}"`).join(";")).join("\n");
@@ -847,10 +849,10 @@ export default function EncomendaApp() {
   };
 
   const openNewOrderModal = () => {
-    setMobileOpen(false);
-    setProfileMenuOpen(false);
-    resetNewOrderForm();
-    setNewOrderOpen(true);
+    openEstablishmentAction(() => {
+      resetNewOrderForm();
+      setNewOrderOpen(true);
+    });
   };
 
   const closeNewOrderModal = () => {
@@ -861,7 +863,7 @@ export default function EncomendaApp() {
   const addDraftOrderItem = () => {
     const targetId = newOrderPickerProductId || activeCatalogProducts[0]?.product.id;
     if (!targetId) return;
-    const qty = Number(newOrderPickerQty);
+    const qty = Number(newOrderPickerQty.trim().replace(",", "."));
     if (!Number.isFinite(qty) || qty <= 0) {
       notify("Informe uma quantidade válida.");
       return;
@@ -904,8 +906,12 @@ export default function EncomendaApp() {
       return;
     }
 
-    const parsedAmount = Number(newAmount);
-    if (newOrderItems.length === 0 && (!newAmount.trim() || !Number.isFinite(parsedAmount) || parsedAmount < 0)) {
+    const normalizedAmount = newAmount.trim().replace(",", ".");
+    const parsedAmount = Number(normalizedAmount);
+    if (
+      newOrderItems.length === 0 &&
+      (!normalizedAmount || !Number.isFinite(parsedAmount) || parsedAmount < 0)
+    ) {
       notify("Informe o valor total do pedido ou inclua itens do catálogo.");
       return;
     }
@@ -924,27 +930,24 @@ export default function EncomendaApp() {
 
     const amountVal = mappedItems.length > 0 ? newOrderComputedItemsTotal : Math.max(0, parsedAmount);
 
-    if (!establishmentId || schemaMissing) {
-      notify("Conecte sua conta e selecione um estabelecimento válido.");
+    if (!establishmentId) {
+      notify("Selecione um estabelecimento válido antes de criar pedidos.");
       return;
     }
 
     setNewOrderBusy(true);
     try {
-      const res = await createSupabaseOrder(
-        establishmentId,
-        {
-          customer_id: newOrderCustomerId || null,
-          customer_name: newCustomer.trim(),
-          item_summary: effectiveSummary,
-          delivery_date: newDate,
-          delivery_time: newOrderTime || "10:00",
-          amount: amountVal,
-          address: newOrderAddress.trim() || null,
-          notes: newOrderNotes.trim() || null,
-          items: mappedItems
-        }
-      );
+      const res = await createOrder(establishmentId, {
+        customer_id: newOrderCustomerId || null,
+        customer_name: newCustomer.trim(),
+        item_summary: effectiveSummary,
+        delivery_date: newDate,
+        delivery_time: newOrderTime || "10:00",
+        amount: amountVal,
+        address: newOrderAddress.trim() || null,
+        notes: newOrderNotes.trim() || null,
+        items: mappedItems
+      });
 
       if (res.error || !res.data) {
         notify(`Erro ao salvar pedido: ${res.error ?? "falha inesperada"}`);
@@ -953,7 +956,7 @@ export default function EncomendaApp() {
 
       await refreshWorkspaceData();
       closeNewOrderModal();
-      notify(`Pedido ${res.data.code} salvo no Supabase com sucesso.`);
+      notify(`Pedido ${res.data.code} registrado com sucesso.`);
     } finally {
       setNewOrderBusy(false);
     }
@@ -961,8 +964,9 @@ export default function EncomendaApp() {
 
   const saveSettings = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!establishmentId || schemaMissing) {
-      notify("Conecte sua conta para salvar as configurações no banco.");
+    if (settingsBusy) return;
+    if (!establishmentId) {
+      notify("Selecione um estabelecimento válido para salvar as configurações.");
       return;
     }
 
@@ -977,55 +981,73 @@ export default function EncomendaApp() {
 
     const normalizedName = shopName.trim() || DEFAULT_SETTINGS.shopName;
     setShopName(normalizedName);
+    setSettingsBusy(true);
+    try {
+      const res = await saveEstablishmentSettings(
+        establishmentId,
+        {
+          shop_name: normalizedName,
+          whatsapp: whatsapp.trim() || null,
+          email: email.trim() || null,
+          seasonal_decor_enabled: seasonalDecorEnabled
+        }
+      );
 
-    const res = await saveEstablishmentSettings(
-      establishmentId,
-      {
-        shop_name: normalizedName,
-        whatsapp: whatsapp.trim() || null,
-        email: email.trim() || null,
-        seasonal_decor_enabled: seasonalDecorEnabled
+      if (res.error) {
+        notify(`Erro ao salvar configurações: ${res.error}`);
+        return;
       }
-    );
-
-    if (res.error) {
-      notify(`Erro ao salvar configurações: ${res.error}`);
-      return;
+      setEstablishments(prev =>
+        prev.map(est => (est.id === establishmentId ? { ...est, name: normalizedName } : est))
+      );
+      notify(`Configurações salvas para "${normalizedName}".`);
+    } finally {
+      setSettingsBusy(false);
     }
-    setEstablishments(prev =>
-      prev.map(est => (est.id === establishmentId ? { ...est, name: normalizedName } : est))
-    );
-    notify(`Configurações salvas para "${normalizedName}".`);
   };
 
   const handleStepStockQuantity = async (item: ProductWithInventory, delta: number) => {
-    if (!item.inventory) {
-      notify("Este produto ainda não possui registro de estoque.");
-      return;
+    if (!establishmentId || savingStockId === item.product.id) return;
+    const currentQty = Number(item.inventory?.quantity ?? 0);
+    const nextQty = Math.max(0, Number((currentQty + delta).toFixed(3)));
+
+    setSavingStockId(item.product.id);
+    try {
+      const res = item.inventory
+        ? await updateInventoryQuantity(establishmentId, item.inventory.id, nextQty)
+        : await ensureInventoryItem(establishmentId, item.product.id, {
+            quantity: nextQty,
+            min_quantity: 5,
+            max_quantity: null
+          });
+      if (res.error) {
+        notify(`Erro ao ajustar estoque: ${res.error}`);
+        return;
+      }
+      await refreshWorkspaceData();
+      notify(`Estoque de ${item.product.name} atualizado para ${nextQty} ${item.product.unit}.`);
+    } finally {
+      setSavingStockId(null);
     }
-    const nextQty = Math.max(0, Number((Number(item.inventory.quantity) + delta).toFixed(3)));
-    if (!establishmentId) return;
-    const res = await updateInventoryQuantity(establishmentId, item.inventory.id, nextQty);
-    if (res.error) {
-      notify(`Erro ao ajustar estoque: ${res.error}`);
-      return;
-    }
-    await refreshWorkspaceData();
-    notify(`Estoque de ${item.product.name} atualizado para ${nextQty} ${item.product.unit}.`);
   };
 
   const handleSaveInlineStock = async (item: ProductWithInventory) => {
-    if (!item.inventory) return;
+    if (!establishmentId || savingStockId === item.product.id) return;
     const parsed = Number(editingStockQty.replace(",", "."));
     if (!Number.isFinite(parsed) || parsed < 0) {
       notify("Informe uma quantidade válida (zero ou maior).");
       return;
     }
     const normalized = Number(parsed.toFixed(3));
-    if (!establishmentId) return;
     setSavingStockId(item.product.id);
     try {
-      const res = await updateInventoryQuantity(establishmentId, item.inventory.id, normalized);
+      const res = item.inventory
+        ? await updateInventoryQuantity(establishmentId, item.inventory.id, normalized)
+        : await ensureInventoryItem(establishmentId, item.product.id, {
+            quantity: normalized,
+            min_quantity: 5,
+            max_quantity: null
+          });
       if (res.error) {
         notify(`Erro ao atualizar estoque: ${res.error}`);
         return;
@@ -1039,137 +1061,22 @@ export default function EncomendaApp() {
   };
 
   const handleCreateNewEstablishment = async () => {
-    if (!sessionUser) return;
     if (!newShopName.trim()) {
       notify("Informe o nome do novo estabelecimento.");
       return;
     }
     setCreatingShopBusy(true);
     try {
-      const res = await createEstablishment(sessionUser.id, newShopName.trim());
+      const res = await createEstablishment(activeAccountId, newShopName.trim());
       if (res.error || !res.data) {
         notify(res.error ?? "Não foi possível criar o estabelecimento.");
         return;
       }
       setNewShopName("");
-      await loadSupabaseWorkspace(sessionUser, res.data.id);
+      await loadLocalWorkspace(res.data.id);
       notify(`Estabelecimento "${res.data.name}" criado.`);
     } finally {
       setCreatingShopBusy(false);
-    }
-  };
-
-  const copyCurrentUserId = async () => {
-    if (!sessionUser?.id || typeof navigator === "undefined" || !navigator.clipboard) return;
-    try {
-      await navigator.clipboard.writeText(sessionUser.id);
-      notify("Seu User ID foi copiado.");
-    } catch {
-      notify("Não foi possível copiar automaticamente.");
-    }
-  };
-
-  const handleAuthSubmit = async (event?: FormEvent) => {
-    event?.preventDefault();
-    setAuthError("");
-    setAuthInfo("");
-
-    if (!authEmail.trim()) {
-      setAuthError("Informe um endereço de e-mail válido.");
-      return;
-    }
-
-    if (authMode === "reset") {
-      setAuthBusy(true);
-      try {
-        const res = await sendPasswordReset(authEmail);
-        if (res.error) {
-          setAuthError(res.error);
-          return;
-        }
-        setAuthInfo("Enviamos um link de recuperação para o seu e-mail.");
-      } finally {
-        setAuthBusy(false);
-      }
-      return;
-    }
-
-    if (authPassword.length < 6) {
-      setAuthError("A senha precisa ter pelo menos 6 caracteres.");
-      return;
-    }
-
-    setAuthBusy(true);
-    try {
-      if (authMode === "login") {
-        const res = await signInWithEmail(authEmail, authPassword);
-        if (res.error) {
-          setAuthError(res.error);
-          return;
-        }
-        setAuthPassword("");
-        notify("Login realizado com sucesso.");
-      } else {
-        const res = await signUpWithEmail(authEmail, authPassword, authShopName);
-        if (res.error) {
-          setAuthError(res.error);
-          return;
-        }
-        setAuthPassword("");
-        if (res.needsEmailConfirmation) {
-          setAuthInfo("Conta criada! Confirme seu e-mail para entrar no sistema.");
-          setAuthMode("login");
-        } else {
-          notify("Conta criada e conectada ao Supabase.");
-        }
-      }
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    const res = await signOutUser();
-    if (res.error) {
-      notify(res.error);
-      return;
-    }
-    setPasswordRecoveryMode(false);
-    notify("Sessão encerrada com segurança.");
-  };
-
-  const handleUpdateRecoveryPassword = async (event?: FormEvent) => {
-    event?.preventDefault();
-    setRecoveryError("");
-
-    if (newRecoveryPassword.length < 6) {
-      setRecoveryError("A nova senha precisa ter pelo menos 6 caracteres.");
-      return;
-    }
-    if (newRecoveryPassword !== confirmRecoveryPassword) {
-      setRecoveryError("As senhas informadas não coincidem.");
-      return;
-    }
-
-    setRecoveryBusy(true);
-    try {
-      const res = await updateUserPassword(newRecoveryPassword);
-      if (res.error) {
-        setRecoveryError(res.error);
-        return;
-      }
-      setPasswordRecoveryMode(false);
-      setNewRecoveryPassword("");
-      setConfirmRecoveryPassword("");
-      if (typeof window !== "undefined" && (window.location.hash || window.location.search)) {
-        window.history.replaceState({}, document.title, window.location.pathname);
-      }
-      if (sessionUser && !establishmentId) {
-        await loadSupabaseWorkspace(sessionUser);
-      }
-      notify("Senha atualizada com sucesso.");
-    } finally {
-      setRecoveryBusy(false);
     }
   };
 
@@ -1334,7 +1241,7 @@ export default function EncomendaApp() {
           </div>
           <OrdersTable
             orders={orders.slice(0, 4)}
-            onSelectOrder={o => setSelectedOrderId(o.id)}
+            onSelectOrder={o => openEstablishmentAction(() => setSelectedOrderId(o.id))}
           />
         </div>
         <div className="bottom-grid">
@@ -1461,8 +1368,9 @@ export default function EncomendaApp() {
           <OrdersTable
             orders={filteredOrders}
             showCustomerAvatar
+            busyOrderId={busyOrderId}
             onAdvanceStatus={advanceOrderStatus}
-            onSelectOrder={o => setSelectedOrderId(o.id)}
+            onSelectOrder={o => openEstablishmentAction(() => setSelectedOrderId(o.id))}
           />
         </div>
       </>
@@ -1517,12 +1425,12 @@ export default function EncomendaApp() {
         <SectionTitle
           title="Entregas"
           subtitle="Visualize o que precisa sair da cozinha e quando."
-          action={actionButton("Adicionar entrega", () => {
-            setMobileOpen(false);
-            setProfileMenuOpen(false);
-            setEditingDelivery(null);
-            setDeliveryModalOpen(true);
-          })}
+          action={actionButton("Adicionar entrega", () =>
+            openEstablishmentAction(() => {
+              setEditingDelivery(null);
+              setDeliveryModalOpen(true);
+            })
+          )}
         />
         <div className="delivery-layout">
           <div className="card">
@@ -1560,11 +1468,13 @@ export default function EncomendaApp() {
               return (
                 <div className="delivery-row" key={d.id}>
                   <div className={`date-tile ${tileTone}`}>
-                    <b>{new Date(d.scheduled_date + "T12:00:00").getDate()}</b>
+                    <b>{d.scheduled_date ? new Date(d.scheduled_date + "T12:00:00").getDate() : "--"}</b>
                     <small>
-                      {new Date(d.scheduled_date + "T12:00:00").toLocaleDateString("pt-BR", {
-                        month: "short"
-                      })}
+                      {d.scheduled_date
+                        ? new Date(d.scheduled_date + "T12:00:00").toLocaleDateString("pt-BR", {
+                            month: "short"
+                          })
+                        : "-"}
                     </small>
                   </div>
                   <div className="delivery-info">
@@ -1574,7 +1484,7 @@ export default function EncomendaApp() {
                     <small>
                       <span className="delivery-code">{linkedOrder?.code ?? "ENTREGA"}</span>
                       <span aria-hidden="true">·</span>
-                      <Clock3 size={12} /> {d.scheduled_time.slice(0, 5)}
+                      <Clock3 size={12} /> {(d.scheduled_time ?? "10:00").slice(0, 5)}
                     </small>
                   </div>
                   <div className="delivery-row-actions">
@@ -1583,6 +1493,7 @@ export default function EncomendaApp() {
                       <button
                         type="button"
                         className="row-advance-btn"
+                        disabled={busyDeliveryId === d.id}
                         onClick={() => void reopenDeliveryRow(d)}
                       >
                         Reabrir <ArrowUpRight size={12} />
@@ -1591,6 +1502,7 @@ export default function EncomendaApp() {
                       <button
                         type="button"
                         className="row-advance-btn"
+                        disabled={busyDeliveryId === d.id}
                         onClick={() => void advanceDeliveryRow(d)}
                       >
                         {d.status === "Agendada" ? "Iniciar rota" : "Entregar"}
@@ -1601,10 +1513,12 @@ export default function EncomendaApp() {
                       type="button"
                       className="icon-btn"
                       aria-label="Editar entrega"
-                      onClick={() => {
-                        setEditingDelivery(d);
-                        setDeliveryModalOpen(true);
-                      }}
+                      onClick={() =>
+                        openEstablishmentAction(() => {
+                          setEditingDelivery(d);
+                          setDeliveryModalOpen(true);
+                        })
+                      }
                     >
                       <MoreHorizontal size={17} />
                     </button>
@@ -1702,11 +1616,11 @@ export default function EncomendaApp() {
               <button
                 type="button"
                 className="outline-btn"
-                onClick={() => {
-                  setMobileOpen(false);
-                  setProfileMenuOpen(false);
-                  setProductionTaskModalOpen(true);
-                }}
+                onClick={() =>
+                  openEstablishmentAction(() => {
+                    setProductionTaskModalOpen(true);
+                  })
+                }
               >
                 <ChefHat size={15} /> Adicionar à produção
               </button>
@@ -1780,7 +1694,7 @@ export default function EncomendaApp() {
                           type="button"
                           className="icon-btn"
                           aria-label={`Ver detalhes de ${order.code}`}
-                          onClick={() => setSelectedOrderId(order.id)}
+                          onClick={() => openEstablishmentAction(() => setSelectedOrderId(order.id))}
                         >
                           <MoreHorizontal size={17} />
                         </button>
@@ -1811,7 +1725,7 @@ export default function EncomendaApp() {
                         </span>
                         <span>
                           <Clock3 size={13} />
-                          {(task?.scheduled_time ?? order.delivery_time).slice(0, 5)}
+                          {(task?.scheduled_time ?? order.delivery_time ?? "10:00").slice(0, 5)}
                         </span>
                       </div>
                       <div className="production-actions">
@@ -1819,6 +1733,7 @@ export default function EncomendaApp() {
                           <button
                             type="button"
                             className="outline-btn compact-btn"
+                            disabled={busyProductionId === order.id}
                             onClick={() => void moveProductionCard(order, prevStage, task)}
                           >
                             Voltar
@@ -1828,6 +1743,7 @@ export default function EncomendaApp() {
                           <button
                             type="button"
                             className="advance-btn"
+                            disabled={busyProductionId === order.id}
                             onClick={() => void moveProductionCard(order, nextStage, task)}
                           >
                             {i === 0 ? "Iniciar preparo" : i === 1 ? "Marcar como pronto" : "Concluir pedido"}{" "}
@@ -1914,20 +1830,20 @@ export default function EncomendaApp() {
               <button
                 type="button"
                 className="outline-btn"
-                onClick={() => {
-                  setMobileOpen(false);
-                  setProfileMenuOpen(false);
-                  setStockMovementOpen(true);
-                }}
+                onClick={() =>
+                  openEstablishmentAction(() => {
+                    setStockMovementOpen(true);
+                  })
+                }
               >
                 <ArrowLeftRight size={15} /> Atualizar estoque
               </button>
-              {actionButton("Adicionar produto", () => {
-                setMobileOpen(false);
-                setProfileMenuOpen(false);
-                setEditingProduct(null);
-                setProductModalOpen(true);
-              })}
+              {actionButton("Adicionar produto", () =>
+                openEstablishmentAction(() => {
+                  setEditingProduct(null);
+                  setProductModalOpen(true);
+                })
+              )}
             </div>
           }
         />
@@ -2014,11 +1930,12 @@ export default function EncomendaApp() {
                     type="button"
                     className="icon-btn"
                     aria-label={`Editar ${p.name}`}
-                    onClick={() => {
-                      setMobileOpen(false);
-                      setEditingProduct(item);
-                      setProductModalOpen(true);
-                    }}
+                    onClick={() =>
+                      openEstablishmentAction(() => {
+                        setEditingProduct(item);
+                        setProductModalOpen(true);
+                      })
+                    }
                   >
                     <MoreHorizontal size={18} />
                   </button>
@@ -2028,7 +1945,7 @@ export default function EncomendaApp() {
                   {!p.active ? " · Inativo" : ""}
                 </small>
                 <h3>{p.name}</h3>
-                {isInlineEditing && inv ? (
+                {isInlineEditing ? (
                   <div className="stock-inline-edit">
                     <input
                       type="number"
@@ -2051,6 +1968,7 @@ export default function EncomendaApp() {
                       type="button"
                       className="stock-step-btn"
                       aria-label={`Cancelar edição de ${p.name}`}
+                      disabled={savingStockId === p.id}
                       onClick={() => setEditingStockId(null)}
                     >
                       <X size={13} />
@@ -2062,39 +1980,39 @@ export default function EncomendaApp() {
                       <b>{qty}</b>
                       <span>{p.unit} disponíveis</span>
                     </div>
-                    {inv && (
-                      <div className="stock-step-group">
-                        <button
-                          type="button"
-                          className="stock-step-btn"
-                          aria-label={`Editar quantidade exata de ${p.name}`}
-                          title="Informar quantidade exata"
-                          onClick={() => {
-                            setEditingStockId(p.id);
-                            setEditingStockQty(String(qty));
-                          }}
-                        >
-                          <Pencil size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="stock-step-btn"
-                          aria-label={`Diminuir estoque de ${p.name}`}
-                          disabled={qty <= 0}
-                          onClick={() => void handleStepStockQuantity(item, -stepDelta)}
-                        >
-                          -
-                        </button>
-                        <button
-                          type="button"
-                          className="stock-step-btn"
-                          aria-label={`Aumentar estoque de ${p.name}`}
-                          onClick={() => void handleStepStockQuantity(item, stepDelta)}
-                        >
-                          +
-                        </button>
-                      </div>
-                    )}
+                    <div className="stock-step-group">
+                      <button
+                        type="button"
+                        className="stock-step-btn"
+                        aria-label={`Editar quantidade exata de ${p.name}`}
+                        title="Informar quantidade exata"
+                        disabled={savingStockId === p.id}
+                        onClick={() => {
+                          setEditingStockId(p.id);
+                          setEditingStockQty(String(qty));
+                        }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="stock-step-btn"
+                        aria-label={`Diminuir estoque de ${p.name}`}
+                        disabled={qty <= 0 || savingStockId === p.id}
+                        onClick={() => void handleStepStockQuantity(item, -stepDelta)}
+                      >
+                        -
+                      </button>
+                      <button
+                        type="button"
+                        className="stock-step-btn"
+                        aria-label={`Aumentar estoque de ${p.name}`}
+                        disabled={savingStockId === p.id}
+                        onClick={() => void handleStepStockQuantity(item, stepDelta)}
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
                 )}
                 <div className="stock-bar">
@@ -2127,11 +2045,12 @@ export default function EncomendaApp() {
                 <button
                   type="button"
                   className="primary-btn"
-                  onClick={() => {
-                    setMobileOpen(false);
-                    setEditingProduct(null);
-                    setProductModalOpen(true);
-                  }}
+                  onClick={() =>
+                    openEstablishmentAction(() => {
+                      setEditingProduct(null);
+                      setProductModalOpen(true);
+                    })
+                  }
                 >
                   <Plus size={15} /> Adicionar produto
                 </button>
@@ -2153,12 +2072,12 @@ export default function EncomendaApp() {
         <SectionTitle
           title="Clientes"
           subtitle="Seus clientes e o histórico automático de compras."
-          action={actionButton("Adicionar cliente", () => {
-            setMobileOpen(false);
-            setProfileMenuOpen(false);
-            setEditingCustomer(null);
-            setCustomerModalOpen(true);
-          })}
+          action={actionButton("Adicionar cliente", () =>
+            openEstablishmentAction(() => {
+              setEditingCustomer(null);
+              setCustomerModalOpen(true);
+            })
+          )}
         />
         <div className="card filter-card">
           <div className="search-wrap">
@@ -2182,11 +2101,12 @@ export default function EncomendaApp() {
                   type="button"
                   className="icon-btn"
                   aria-label={`Editar cliente ${c.name}`}
-                  onClick={() => {
-                    setMobileOpen(false);
-                    setEditingCustomer(c);
-                    setCustomerModalOpen(true);
-                  }}
+                  onClick={() =>
+                    openEstablishmentAction(() => {
+                      setEditingCustomer(c);
+                      setCustomerModalOpen(true);
+                    })
+                  }
                 >
                   <MoreHorizontal size={18} />
                 </button>
@@ -2223,11 +2143,12 @@ export default function EncomendaApp() {
                 <button
                   type="button"
                   className="primary-btn"
-                  onClick={() => {
-                    setMobileOpen(false);
-                    setEditingCustomer(null);
-                    setCustomerModalOpen(true);
-                  }}
+                  onClick={() =>
+                    openEstablishmentAction(() => {
+                      setEditingCustomer(null);
+                      setCustomerModalOpen(true);
+                    })
+                  }
                 >
                   <Plus size={15} /> Adicionar cliente
                 </button>
@@ -2251,8 +2172,11 @@ export default function EncomendaApp() {
       "Todas",
       ...Array.from(new Set(expenses.map(e => e.category))).sort((a, b) => a.localeCompare(b))
     ];
+    const effectiveExpenseCategory = expenseCategories.includes(expenseCategoryFilter)
+      ? expenseCategoryFilter
+      : "Todas";
     const visibleExpenses = report.filteredExpenses.filter(
-      e => expenseCategoryFilter === "Todas" || e.category === expenseCategoryFilter
+      e => effectiveExpenseCategory === "Todas" || e.category === effectiveExpenseCategory
     );
 
     const periodOrder: ReportPeriodKey[] = ["7d", "30d", "month", "all"];
@@ -2359,11 +2283,14 @@ export default function EncomendaApp() {
                 <p>Lançamentos registrados no período ({visibleExpenses.length})</p>
               </div>
               <button
+                type="button"
                 className="primary-btn"
-                onClick={() => {
-                  setEditingExpense(null);
-                  setExpenseModalOpen(true);
-                }}
+                onClick={() =>
+                  openEstablishmentAction(() => {
+                    setEditingExpense(null);
+                    setExpenseModalOpen(true);
+                  })
+                }
               >
                 <Plus size={15} /> Nova despesa
               </button>
@@ -2374,7 +2301,8 @@ export default function EncomendaApp() {
                 {expenseCategories.map(cat => (
                   <button
                     key={cat}
-                    className={`status-chip ${expenseCategoryFilter === cat ? "active" : ""}`}
+                    type="button"
+                    className={`status-chip ${effectiveExpenseCategory === cat ? "active" : ""}`}
                     onClick={() => setExpenseCategoryFilter(cat)}
                   >
                     <span>{cat}</span>
@@ -2400,10 +2328,12 @@ export default function EncomendaApp() {
                       type="button"
                       className="icon-btn"
                       aria-label={`Editar despesa ${exp.description}`}
-                      onClick={() => {
-                        setEditingExpense(exp);
-                        setExpenseModalOpen(true);
-                      }}
+                      onClick={() =>
+                        openEstablishmentAction(() => {
+                          setEditingExpense(exp);
+                          setExpenseModalOpen(true);
+                        })
+                      }
                     >
                       <MoreHorizontal size={16} />
                     </button>
@@ -2473,8 +2403,6 @@ export default function EncomendaApp() {
   };
 
   const renderSettings = () => {
-    const activeEstablishment = establishments.find(item => item.id === establishmentId);
-
     return (
       <>
         <SectionTitle title="Configurações" subtitle="Gerencie as informações e lojas do seu estabelecimento." />
@@ -2513,7 +2441,7 @@ export default function EncomendaApp() {
             ) : (
               activeEstablishment && (
                 <div className="auth-actions" style={{ marginBottom: "14px" }}>
-                  <span className="role-badge">Loja ativa: {activeEstablishment.name}</span>
+                  <span className="store-badge">Loja ativa: {activeEstablishment.name}</span>
                 </div>
               )
             )}
@@ -2552,8 +2480,8 @@ export default function EncomendaApp() {
                 />
                 Exibir decoração sazonal no menu lateral
               </label>
-              <button className="primary-btn" type="submit">
-                <Save size={16} /> Salvar alterações
+              <button className="primary-btn" type="submit" disabled={settingsBusy}>
+                <Save size={16} /> {settingsBusy ? "Salvando..." : "Salvar alterações"}
               </button>
             </form>
 
@@ -2580,67 +2508,58 @@ export default function EncomendaApp() {
           <div className="card settings-card">
             <div className="settings-heading">
               <span className="settings-icon">
-                <UserRound size={19} />
+                <HardDrive size={19} />
               </span>
               <div>
-                <h3>Conta e acesso</h3>
-                <p>Sessão autenticada e informações do estabelecimento.</p>
+                <h3>Armazenamento local</h3>
+                <p>Funcionamento autônomo com persistência no navegador.</p>
               </div>
             </div>
 
             <div className="account-row">
               <div className="avatar">{brandInitials}</div>
               <div>
-                <b>{sessionUser?.email ?? activeShopName}</b>
+                <b>{activeShopName}</b>
                 <small>
-                  {schemaMissing
-                    ? "Autenticado · tabelas SQL não encontradas"
-                    : syncBusy
-                    ? "Sincronizando dados..."
-                    : "Conectado ao Supabase"}
+                  {syncBusy
+                    ? "Atualizando registros..."
+                    : authenticatedEmail
+                    ? `${authenticatedEmail} · Modo local ativo`
+                    : "Modo local ativo · dados salvos neste navegador"}
                 </small>
               </div>
-              <Status value={schemaMissing ? "Tabelas pendentes" : "Conectado"} />
+              <Status value="Ativo" />
             </div>
 
-            {sessionUser && (
-              <div className="copy-id-row">
-                <span>User ID:</span>
-                <code>{sessionUser.id}</code>
-                <button
-                  type="button"
-                  className="select-btn"
-                  onClick={() => void copyCurrentUserId()}
-                >
-                  <Copy size={12} /> Copiar
-                </button>
+            {(workspaceError || onSignOut) && (
+              <div className="auth-actions" style={{ marginTop: "16px" }}>
+                {workspaceError && (
+                  <button
+                    className="primary-btn"
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={() => void loadLocalWorkspace(establishmentId ?? undefined)}
+                  >
+                    Recarregar armazenamento local
+                  </button>
+                )}
+                {onSignOut && (
+                  <button
+                    className="outline-btn"
+                    type="button"
+                    onClick={() => void onSignOut()}
+                  >
+                    <LogOut size={15} /> Sair da conta
+                  </button>
+                )}
               </div>
             )}
-
-            <div className="auth-actions" style={{ marginTop: "16px" }}>
-              {schemaMissing && sessionUser && (
-                <button
-                  className="primary-btn"
-                  type="button"
-                  onClick={() => void loadSupabaseWorkspace(sessionUser, establishmentId ?? undefined)}
-                >
-                  Verificar tabelas novamente
-                </button>
-              )}
-              {sessionUser && (
-                <button className="outline-btn" type="button" onClick={handleSignOut}>
-                  <LogOut size={15} /> Sair da conta
-                </button>
-              )}
-            </div>
 
             <div className="soft-note">
               <Settings size={15} />
               {workspaceError
                 ? workspaceError
-                : schemaMissing
-                ? "Projeto conectado, mas as tabelas ainda não foram localizadas. Verifique o schema no Supabase."
-                : "Dados isolados por estabelecimento com autenticação ativa."}
+                : "Todos os pedidos, clientes, produtos, produção, entregas e relatórios são gravados localmente neste dispositivo."}
             </div>
           </div>
         </div>
@@ -2661,7 +2580,7 @@ export default function EncomendaApp() {
 
   const isWarmSurface = page === "Pedidos" || page === "Entregas";
 
-  if (!isSupabaseConfigured) {
+  if (!bootLoadedOnce && syncBusy) {
     return (
       <div className="auth-screen">
         <div className="card auth-card">
@@ -2673,216 +2592,11 @@ export default function EncomendaApp() {
               <h1>
                 encomenda<span>fácil</span>
               </h1>
-              <p>Gestão para confeitarias</p>
-            </div>
-          </div>
-          <div className="auth-error">
-            As variáveis públicas do Supabase (`VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY`) não estão configuradas neste ambiente.
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (authChecking || (sessionUser && syncBusy && !establishmentId && !schemaMissing && !workspaceError)) {
-    return (
-      <div className="auth-screen">
-        <div className="card auth-card">
-          <div className="auth-brand-head">
-            <span className="auth-brand-mark">
-              <CakeSlice size={23} />
-            </span>
-            <div>
-              <h1>
-                encomenda<span>fácil</span>
-              </h1>
-              <p>Conectando à sua confeitaria...</p>
+              <p>Preparando sua confeitaria...</p>
             </div>
           </div>
           <div className="soft-note">
-            <Sparkles size={15} /> Carregando sessão e dados do estabelecimento.
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (sessionUser && passwordRecoveryMode) {
-    return (
-      <div className="auth-screen">
-        <div className="card auth-card">
-          <div className="auth-brand-head">
-            <span className="auth-brand-mark">
-              <CakeSlice size={23} />
-            </span>
-            <div>
-              <h1>
-                encomenda<span>fácil</span>
-              </h1>
-              <p>Definir uma nova senha de acesso</p>
-            </div>
-          </div>
-
-          {recoveryError && <div className="auth-error">{recoveryError}</div>}
-
-          <form onSubmit={handleUpdateRecoveryPassword}>
-            <label>
-              Nova senha
-              <input
-                type="password"
-                value={newRecoveryPassword}
-                onChange={e => setNewRecoveryPassword(e.target.value)}
-                placeholder="Mínimo 6 caracteres"
-                autoComplete="new-password"
-              />
-            </label>
-            <label>
-              Confirmar nova senha
-              <input
-                type="password"
-                value={confirmRecoveryPassword}
-                onChange={e => setConfirmRecoveryPassword(e.target.value)}
-                placeholder="Repita a nova senha"
-                autoComplete="new-password"
-              />
-            </label>
-            <button className="primary-btn auth-submit-btn" type="submit" disabled={recoveryBusy}>
-              {recoveryBusy ? "Salvando..." : "Salvar nova senha"}
-            </button>
-          </form>
-
-          <div className="auth-link-row">
-            <button
-              type="button"
-              className="text-btn"
-              onClick={() => void handleSignOut()}
-            >
-              Cancelar e voltar ao login
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (!sessionUser) {
-    return (
-      <div className="auth-screen">
-        <div className="card auth-card">
-          <div className="auth-brand-head">
-            <span className="auth-brand-mark">
-              <CakeSlice size={23} />
-            </span>
-            <div>
-              <h1>
-                encomenda<span>fácil</span>
-              </h1>
-              <p>Gestão simples para sua confeitaria</p>
-            </div>
-          </div>
-
-          {authMode !== "reset" && (
-            <div className="auth-tabs" role="tablist">
-              <button
-                type="button"
-                className={`auth-tab ${authMode === "login" ? "active" : ""}`}
-                onClick={() => {
-                  setAuthMode("login");
-                  setAuthError("");
-                  setAuthInfo("");
-                }}
-              >
-                Entrar
-              </button>
-              <button
-                type="button"
-                className={`auth-tab ${authMode === "signup" ? "active" : ""}`}
-                onClick={() => {
-                  setAuthMode("signup");
-                  setAuthError("");
-                  setAuthInfo("");
-                }}
-              >
-                Criar conta
-              </button>
-            </div>
-          )}
-
-          {authError && <div className="auth-error">{authError}</div>}
-          {authInfo && <div className="auth-success">{authInfo}</div>}
-
-          <form onSubmit={handleAuthSubmit}>
-            {authMode === "signup" && (
-              <label>
-                Nome da confeitaria
-                <input
-                  type="text"
-                  value={authShopName}
-                  onChange={e => setAuthShopName(e.target.value)}
-                  placeholder="Ex.: Doce com Você"
-                />
-              </label>
-            )}
-            <label>
-              E-mail
-              <input
-                type="email"
-                value={authEmail}
-                onChange={e => setAuthEmail(e.target.value)}
-                placeholder="voce@suaconfeitaria.com"
-                autoComplete="email"
-              />
-            </label>
-            {authMode !== "reset" && (
-              <label>
-                Senha
-                <input
-                  type="password"
-                  value={authPassword}
-                  onChange={e => setAuthPassword(e.target.value)}
-                  placeholder="Mínimo 6 caracteres"
-                  autoComplete={authMode === "login" ? "current-password" : "new-password"}
-                />
-              </label>
-            )}
-
-            <button className="primary-btn auth-submit-btn" type="submit" disabled={authBusy}>
-              {authBusy
-                ? "Processando..."
-                : authMode === "login"
-                ? "Entrar na confeitaria"
-                : authMode === "signup"
-                ? "Criar minha conta"
-                : "Enviar link de recuperação"}
-            </button>
-          </form>
-
-          <div className="auth-link-row">
-            {authMode === "login" ? (
-              <button
-                type="button"
-                className="text-btn"
-                onClick={() => {
-                  setAuthMode("reset");
-                  setAuthError("");
-                  setAuthInfo("");
-                }}
-              >
-                Esqueci minha senha
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="text-btn"
-                onClick={() => {
-                  setAuthMode("login");
-                  setAuthError("");
-                  setAuthInfo("");
-                }}
-              >
-                Voltar para o login
-              </button>
-            )}
+            <Sparkles size={15} /> Carregando dados locais do estabelecimento.
           </div>
         </div>
       </div>
@@ -2939,7 +2653,7 @@ export default function EncomendaApp() {
             <p>Organize sua rotina e tenha mais tempo para criar.</p>
           </div>
 
-          <div className="sidebar-profile-wrap">
+          <div className="sidebar-profile-wrap" ref={profileMenuRef}>
             {profileMenuOpen && (
               <div className="profile-menu" role="menu">
                 <button
@@ -2965,13 +2679,13 @@ export default function EncomendaApp() {
                     ))}
                   </div>
                 )}
-                {sessionUser && (
+                {onSignOut && (
                   <button
                     type="button"
-                    className="profile-menu-item danger"
+                    className="profile-menu-item"
                     onClick={() => {
                       setProfileMenuOpen(false);
-                      void handleSignOut();
+                      void onSignOut();
                     }}
                   >
                     <LogOut size={14} /> Sair da conta
@@ -2989,7 +2703,7 @@ export default function EncomendaApp() {
               <div className="avatar small">{brandInitials}</div>
               <div className="profile-meta">
                 <b>{activeShopName}</b>
-                <small>Gestão do ateliê</small>
+                <small>{authenticatedEmail || "Gestão do ateliê"}</small>
               </div>
               <MoreHorizontal size={18} />
             </button>
@@ -3045,7 +2759,25 @@ export default function EncomendaApp() {
           </div>
         </header>
 
-        <div className="content">{pageContent[page]()}</div>
+        <div className="content">
+          {workspaceError && (
+            <div className="workspace-alert-banner">
+              <span>
+                <AlertTriangle size={16} />
+                {workspaceError}
+              </span>
+              <button
+                type="button"
+                className="outline-btn compact-btn"
+                disabled={syncBusy}
+                onClick={() => void loadLocalWorkspace(establishmentId ?? undefined)}
+              >
+                {syncBusy ? "Carregando..." : "Tentar novamente"}
+              </button>
+            </div>
+          )}
+          {pageContent[page]()}
+        </div>
 
         <footer>
           © {new Date().getFullYear()} {activeShopName} <span>Feito para facilitar sua rotina ♡</span>
@@ -3178,7 +2910,7 @@ export default function EncomendaApp() {
                                 aria-label={`Quantidade de ${prod?.name ?? "item"}`}
                                 value={entry.quantity}
                                 onChange={e => {
-                                  const nextQty = Number(e.target.value);
+                                  const nextQty = Number(e.target.value.replace(",", "."));
                                   if (!Number.isFinite(nextQty) || nextQty <= 0) return;
                                   setNewOrderItems(prev =>
                                     prev.map(i =>
@@ -3280,7 +3012,6 @@ export default function EncomendaApp() {
 
       {selectedOrderId &&
         establishmentId &&
-        sessionUser?.id &&
         (() => {
           const activeOrder = orders.find(o => o.id === selectedOrderId);
           if (!activeOrder) return null;
@@ -3292,7 +3023,7 @@ export default function EncomendaApp() {
               products={dbProducts}
               customers={dbCustomers}
               establishmentId={establishmentId}
-              userId={sessionUser.id}
+              userId={activeAccountId}
               onClose={() => setSelectedOrderId(null)}
               onUpdated={refreshWorkspaceData}
               onNotify={notify}
@@ -3380,10 +3111,10 @@ export default function EncomendaApp() {
         />
       )}
 
-      {expenseModalOpen && establishmentId && sessionUser?.id && (
+      {expenseModalOpen && establishmentId && (
         <ExpenseModal
           establishmentId={establishmentId}
-          userId={sessionUser.id}
+          userId={activeAccountId}
           editingExpense={editingExpense}
           onClose={() => {
             setExpenseModalOpen(false);
@@ -3400,11 +3131,13 @@ export default function EncomendaApp() {
 function OrdersTable({
   orders,
   showCustomerAvatar = false,
+  busyOrderId = null,
   onAdvanceStatus,
   onSelectOrder
 }: {
   orders: OrderRecord[];
   showCustomerAvatar?: boolean;
+  busyOrderId?: string | null;
   onAdvanceStatus?: (order: OrderRecord) => void;
   onSelectOrder?: (order: OrderRecord) => void;
 }) {
@@ -3454,15 +3187,15 @@ function OrdersTable({
               <td>{o.item_summary}</td>
               <td>
                 <span className="date-cell">
-                  {dateBR(o.delivery_date)} <small>{o.delivery_time.slice(0, 5)}</small>
+                  {dateBR(o.delivery_date)} <small>{(o.delivery_time ?? "10:00").slice(0, 5)}</small>
                 </span>
               </td>
               <td className="amount">
-                {money(Number(o.amount))}
+                {money(Number(o.amount ?? 0))}
                 <span className="payment-sublabel">
                   {o.payment_status}
-                  {o.pending_amount > 0 && o.payment_status !== "Pago"
-                    ? ` · falta ${money(Number(o.pending_amount))}`
+                  {Number(o.pending_amount ?? 0) > 0 && o.payment_status !== "Pago"
+                    ? ` · falta ${money(Number(o.pending_amount ?? 0))}`
                     : ""}
                 </span>
               </td>
@@ -3474,7 +3207,12 @@ function OrdersTable({
                   <div className="table-actions-row">
                     {onAdvanceStatus &&
                       (o.status !== "Entregue" ? (
-                        <button className="row-advance-btn" onClick={() => onAdvanceStatus(o)}>
+                        <button
+                          type="button"
+                          className="row-advance-btn"
+                          disabled={busyOrderId === o.id}
+                          onClick={() => onAdvanceStatus(o)}
+                        >
                           {nextLabel(o.status)} <ArrowUpRight size={12} />
                         </button>
                       ) : (

@@ -55,7 +55,7 @@ export function ExpenseModal({
 
   const handleSave = async (e?: FormEvent) => {
     e?.preventDefault();
-    const val = Number(amount);
+    const val = Number(amount.trim().replace(",", "."));
     if (!description.trim() || !category.trim() || !expenseDate || !Number.isFinite(val) || val <= 0) {
       onNotify("Preencha descrição, categoria, data e um valor maior que zero.");
       return;
@@ -119,7 +119,7 @@ export function ExpenseModal({
           </button>
         </div>
 
-        <form onSubmit={handleSave}>
+        <form onSubmit={e => void handleSave(e)} noValidate>
           <label>
             Descrição da despesa
             <input

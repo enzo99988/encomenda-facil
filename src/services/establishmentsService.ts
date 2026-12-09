@@ -1,9 +1,12 @@
-import type {
-  Establishment,
-  EstablishmentMemberRecord,
-  EstablishmentRole,
-  EstablishmentSettingsRecord
-} from "../types/database";
+import type { Establishment, EstablishmentSettingsRecord } from "../types/database";
+import { DEFAULT_LOCAL_ACCOUNT_ID, isLocalDataMode } from "../lib/dataMode";
+import {
+  enqueueLocalRead,
+  enqueueLocalWrite,
+  ensureDefaultLocalEstablishmentRecord,
+  generateLocalUuid,
+  nowIso
+} from "../lib/local/localStore";
 import {
   formatSupabaseError,
   isMissingTableError,
@@ -23,6 +26,20 @@ function makeSlug(name: string, userId: string): string {
 }
 
 export async function listUserEstablishments(): Promise<ServiceResult<Establishment[]>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalRead(db =>
+        [...db.establishments].sort((a, b) => a.created_at.localeCompare(b.created_at))
+      );
+      return { data };
+    } catch (err) {
+      return {
+        data: [],
+        error: err instanceof Error ? err.message : "Erro ao carregar estabelecimentos locais."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: [], error: clientError };
@@ -44,41 +61,33 @@ export async function listUserEstablishments(): Promise<ServiceResult<Establishm
   return { data: data ?? [] };
 }
 
-export async function getEstablishmentRole(
-  establishmentId: string
-): Promise<ServiceResult<EstablishmentRole | null>> {
-  const { client, error: clientError } = requireSupabaseClient();
-  if (!client) {
-    return { data: null, error: clientError };
-  }
-
-  const { data, error } = await client.rpc("get_establishment_role", {
-    target_establishment_id: establishmentId
-  });
-
-  if (error) {
-    return {
-      data: null,
-      error: formatSupabaseError(error),
-      schemaMissing: isMissingTableError(error)
-    };
-  }
-
-  return { data: data ?? null };
-}
-
 export async function ensureUserEstablishment(
-  userId: string,
+  userId = DEFAULT_LOCAL_ACCOUNT_ID,
   defaultName = "Encomenda Fácil"
 ): Promise<ServiceResult<Establishment | null>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db =>
+        ensureDefaultLocalEstablishmentRecord(db, userId, defaultName)
+      );
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao inicializar o estabelecimento local."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
   }
 
-  const { data: existing, error: listError } = await client
+  const { data: ownedStore, error: listError } = await client
     .from("establishments")
     .select("*")
+    .eq("owner_id", userId)
     .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
@@ -91,8 +100,8 @@ export async function ensureUserEstablishment(
     };
   }
 
-  if (existing) {
-    return { data: existing };
+  if (ownedStore) {
+    return { data: ownedStore };
   }
 
   const cleanName = defaultName.trim() || "Encomenda Fácil";
@@ -134,12 +143,46 @@ export async function createEstablishment(
   userId: string,
   name: string
 ): Promise<ServiceResult<Establishment | null>> {
+  const cleanName = name.trim() || "Minha Confeitaria";
+
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        const ts = nowIso();
+        const created: Establishment = {
+          id: generateLocalUuid(),
+          name: cleanName,
+          slug: makeSlug(cleanName, userId || DEFAULT_LOCAL_ACCOUNT_ID),
+          owner_id: userId || DEFAULT_LOCAL_ACCOUNT_ID,
+          created_at: ts,
+          updated_at: ts
+        };
+        db.establishments.push(created);
+        db.establishment_settings.push({
+          id: generateLocalUuid(),
+          establishment_id: created.id,
+          shop_name: cleanName,
+          whatsapp: null,
+          email: null,
+          seasonal_decor_enabled: true,
+          updated_at: ts
+        });
+        return created;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Não foi possível criar o estabelecimento."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
   }
 
-  const cleanName = name.trim() || "Minha Confeitaria";
   const { data, error } = await client
     .from("establishments")
     .insert({
@@ -175,6 +218,20 @@ export async function createEstablishment(
 export async function getEstablishmentSettings(
   establishmentId: string
 ): Promise<ServiceResult<EstablishmentSettingsRecord | null>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalRead(
+        db => db.establishment_settings.find(s => s.establishment_id === establishmentId) ?? null
+      );
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao carregar configurações."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
@@ -204,15 +261,56 @@ export async function saveEstablishmentSettings(
     whatsapp?: string | null;
     email?: string | null;
     seasonal_decor_enabled?: boolean;
-  },
-  _role?: EstablishmentRole | null
+  }
 ): Promise<ServiceResult<EstablishmentSettingsRecord | null>> {
+  const normalizedName = input.shop_name.trim() || "Encomenda Fácil";
+
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        const est = db.establishments.find(e => e.id === establishmentId);
+        if (!est) {
+          throw new Error("Estabelecimento não encontrado.");
+        }
+        const ts = nowIso();
+        est.name = normalizedName;
+        est.updated_at = ts;
+
+        let settings = db.establishment_settings.find(s => s.establishment_id === establishmentId);
+        if (!settings) {
+          settings = {
+            id: generateLocalUuid(),
+            establishment_id: establishmentId,
+            shop_name: normalizedName,
+            whatsapp: input.whatsapp?.trim() || null,
+            email: input.email?.trim() || null,
+            seasonal_decor_enabled: input.seasonal_decor_enabled ?? true,
+            updated_at: ts
+          };
+          db.establishment_settings.push(settings);
+        } else {
+          settings.shop_name = normalizedName;
+          settings.whatsapp = input.whatsapp?.trim() || null;
+          settings.email = input.email?.trim() || null;
+          settings.seasonal_decor_enabled = input.seasonal_decor_enabled ?? true;
+          settings.updated_at = ts;
+        }
+        return settings;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao salvar configurações locais."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
   }
 
-  const normalizedName = input.shop_name.trim() || "Encomenda Fácil";
   const { data, error } = await client
     .from("establishment_settings")
     .upsert(
@@ -242,103 +340,4 @@ export async function saveEstablishmentSettings(
     .eq("id", establishmentId);
 
   return { data };
-}
-
-export async function listEstablishmentMembers(
-  establishmentId: string
-): Promise<ServiceResult<EstablishmentMemberRecord[]>> {
-  const { client, error: clientError } = requireSupabaseClient();
-  if (!client) {
-    return { data: [], error: clientError };
-  }
-
-  const { data, error } = await client
-    .from("establishment_members")
-    .select("*")
-    .eq("establishment_id", establishmentId)
-    .order("created_at", { ascending: true });
-
-  if (error) {
-    return {
-      data: [],
-      error: formatSupabaseError(error),
-      schemaMissing: isMissingTableError(error)
-    };
-  }
-
-  return { data: data ?? [] };
-}
-
-export async function addEstablishmentMember(
-  establishmentId: string,
-  userId: string,
-  role: "manager" | "staff"
-): Promise<ServiceResult<EstablishmentMemberRecord | null>> {
-  const { client, error: clientError } = requireSupabaseClient();
-  if (!client) {
-    return { data: null, error: clientError };
-  }
-
-  const { data, error } = await client
-    .from("establishment_members")
-    .insert({
-      establishment_id: establishmentId,
-      user_id: userId.trim(),
-      role
-    })
-    .select("*")
-    .single();
-
-  if (error) {
-    return { data: null, error: formatSupabaseError(error) };
-  }
-
-  return { data };
-}
-
-export async function updateEstablishmentMemberRole(
-  establishmentId: string,
-  memberId: string,
-  role: "manager" | "staff"
-): Promise<ServiceResult<EstablishmentMemberRecord | null>> {
-  const { client, error: clientError } = requireSupabaseClient();
-  if (!client) {
-    return { data: null, error: clientError };
-  }
-
-  const { data, error } = await client
-    .from("establishment_members")
-    .update({ role })
-    .eq("establishment_id", establishmentId)
-    .eq("id", memberId)
-    .select("*")
-    .single();
-
-  if (error) {
-    return { data: null, error: formatSupabaseError(error) };
-  }
-
-  return { data };
-}
-
-export async function removeEstablishmentMember(
-  establishmentId: string,
-  memberId: string
-): Promise<ServiceResult<boolean>> {
-  const { client, error: clientError } = requireSupabaseClient();
-  if (!client) {
-    return { data: false, error: clientError };
-  }
-
-  const { error } = await client
-    .from("establishment_members")
-    .delete()
-    .eq("establishment_id", establishmentId)
-    .eq("id", memberId);
-
-  if (error) {
-    return { data: false, error: formatSupabaseError(error) };
-  }
-
-  return { data: true };
 }

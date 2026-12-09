@@ -1,5 +1,3 @@
-export type EstablishmentRole = "owner" | "manager" | "staff";
-
 export type OrderStatus = "Confirmado" | "Em produção" | "Pronto" | "Entregue";
 export type OrderPaymentStatus = "Pendente" | "Parcial" | "Pago";
 
@@ -25,15 +23,6 @@ export type Establishment = {
   owner_id: string;
   created_at: string;
   updated_at: string;
-};
-
-/** 1.1 Membros do Estabelecimento (RBAC) */
-export type EstablishmentMemberRecord = {
-  id: string;
-  establishment_id: string;
-  user_id: string;
-  role: EstablishmentRole;
-  created_at: string;
 };
 
 /** 2. Configurações do Estabelecimento */
@@ -233,12 +222,6 @@ export type Database = {
         Update: Partial<Omit<Establishment, "id" | "created_at" | "updated_at">>;
         Relationships: [];
       };
-      establishment_members: {
-        Row: EstablishmentMemberRecord;
-        Insert: Omit<EstablishmentMemberRecord, "id" | "created_at">;
-        Update: Partial<Omit<EstablishmentMemberRecord, "id" | "establishment_id" | "user_id" | "created_at">>;
-        Relationships: [];
-      };
       establishment_settings: {
         Row: EstablishmentSettingsRecord;
         Insert: Omit<EstablishmentSettingsRecord, "id" | "updated_at">;
@@ -359,20 +342,7 @@ export type Database = {
         Relationships: [];
       };
     };
-    Functions: {
-      get_establishment_role: {
-        Args: { target_establishment_id: string };
-        Returns: EstablishmentRole | null;
-      };
-      is_establishment_member: {
-        Args: { target_establishment_id: string };
-        Returns: boolean;
-      };
-      has_establishment_role: {
-        Args: { target_establishment_id: string; allowed_roles: string[] };
-        Returns: boolean;
-      };
-    };
+    Functions: Record<string, never>;
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;
   };

@@ -73,8 +73,8 @@ export function OrderDetailsModal({
   const [customerName, setCustomerName] = useState(order.customer_name);
   const [itemSummary, setItemSummary] = useState(order.item_summary);
   const [deliveryDate, setDeliveryDate] = useState(order.delivery_date);
-  const [deliveryTime, setDeliveryTime] = useState(order.delivery_time.slice(0, 5));
-  const [amount, setAmount] = useState(String(order.amount));
+  const [deliveryTime, setDeliveryTime] = useState((order.delivery_time ?? "10:00").slice(0, 5));
+  const [amount, setAmount] = useState(String(order.amount ?? 0));
   const [notes, setNotes] = useState(order.notes ?? "");
   const [orderStatus, setOrderStatus] = useState<OrderStatus>(order.status);
   const [confirmDeleteOrder, setConfirmDeleteOrder] = useState(false);
@@ -92,8 +92,9 @@ export function OrderDetailsModal({
   const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
 
   // Novo pagamento e confirmação
+  const safePendingAmount = Number(order.pending_amount ?? 0);
   const [payAmount, setPayAmount] = useState(
-    order.pending_amount > 0 ? String(order.pending_amount) : ""
+    safePendingAmount > 0 ? String(safePendingAmount) : ""
   );
   const [payMethod, setPayMethod] = useState<PaymentMethod>("Pix");
   const [payStatus, setPayStatus] = useState<PaymentStatus>("Pago");
@@ -105,8 +106,8 @@ export function OrderDetailsModal({
     setCustomerName(order.customer_name);
     setItemSummary(order.item_summary);
     setDeliveryDate(order.delivery_date);
-    setDeliveryTime(order.delivery_time.slice(0, 5));
-    setAmount(String(order.amount));
+    setDeliveryTime((order.delivery_time ?? "10:00").slice(0, 5));
+    setAmount(String(order.amount ?? 0));
     setNotes(order.notes ?? "");
     setOrderStatus(order.status);
     setConfirmDeleteOrder(false);
@@ -116,7 +117,7 @@ export function OrderDetailsModal({
   }, [order.id]);
 
   useEffect(() => {
-    setAmount(String(order.amount));
+    setAmount(String(order.amount ?? 0));
   }, [order.amount]);
 
   useEffect(() => {
@@ -124,7 +125,8 @@ export function OrderDetailsModal({
   }, [order.status]);
 
   useEffect(() => {
-    setPayAmount(order.pending_amount > 0 ? String(order.pending_amount) : "");
+    const nextPending = Number(order.pending_amount ?? 0);
+    setPayAmount(nextPending > 0 ? String(nextPending) : "");
   }, [order.pending_amount, order.id]);
 
   useEffect(() => {
@@ -142,13 +144,18 @@ export function OrderDetailsModal({
     setBusy(true);
     try {
       const canEditDirectAmount = items.length === 0;
+      const parsedAmount = Number(amount.trim().replace(",", "."));
+      if (canEditDirectAmount && (!Number.isFinite(parsedAmount) || parsedAmount < 0)) {
+        onNotify("Informe um valor total válido para o pedido.");
+        return;
+      }
       const updatePayload = {
         customer_id: customerId || null,
         customer_name: customerName.trim(),
         item_summary: itemSummary.trim(),
         delivery_date: deliveryDate,
         delivery_time: deliveryTime || "10:00",
-        amount: canEditDirectAmount ? Math.max(0, Number(amount) || 0) : undefined,
+        amount: canEditDirectAmount ? Math.max(0, parsedAmount) : undefined,
         notes: notes.trim() || null
       };
       const res = await updateOrder(establishmentId, order.id, updatePayload);
@@ -198,7 +205,7 @@ export function OrderDetailsModal({
       onNotify("Selecione um produto do catálogo.");
       return;
     }
-    const qty = Number(newItemQty);
+    const qty = Number(newItemQty.trim().replace(",", "."));
     if (!Number.isFinite(qty) || qty <= 0) {
       onNotify("Informe uma quantidade maior que zero.");
       return;
@@ -207,8 +214,13 @@ export function OrderDetailsModal({
     const selected = products.find(p => p.product.id === newItemProductId)?.product;
     if (!selected) return;
 
+    const parsedCustomPrice = Number(newItemPrice.trim().replace(",", "."));
+    if (newItemPrice.trim() !== "" && (!Number.isFinite(parsedCustomPrice) || parsedCustomPrice < 0)) {
+      onNotify("Informe um preço unitário válido.");
+      return;
+    }
     const customPrice =
-      newItemPrice.trim() !== "" ? Number(newItemPrice) : selected.sale_price;
+      newItemPrice.trim() !== "" ? parsedCustomPrice : selected.sale_price;
 
     const itemPayload = {
       product_id: selected.id,
@@ -247,7 +259,7 @@ export function OrderDetailsModal({
   };
 
   const handleSaveEditedItem = async (item: OrderItemRecord) => {
-    const qty = Number(editItemQty);
+    const qty = Number(editItemQty.trim().replace(",", "."));
     if (!Number.isFinite(qty) || qty <= 0) {
       onNotify("Informe uma quantidade maior que zero.");
       return;
@@ -263,7 +275,7 @@ export function OrderDetailsModal({
     };
 
     if (editItemPrice.trim() !== "") {
-      const parsedPrice = Number(editItemPrice);
+      const parsedPrice = Number(editItemPrice.trim().replace(",", "."));
       if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
         onNotify("Informe um preço unitário válido.");
         return;
@@ -321,15 +333,16 @@ export function OrderDetailsModal({
   };
 
   const handleAddPayment = async () => {
-    const val = Number(payAmount);
+    const val = Number(payAmount.trim().replace(",", "."));
     if (!Number.isFinite(val) || val <= 0) {
       onNotify("Informe um valor de pagamento maior que zero.");
       return;
     }
 
     const effectiveStatus: PaymentStatus = payStatus;
-    if (effectiveStatus === "Pago" && val > order.pending_amount + 0.001) {
-      onNotify(`O valor excede o saldo pendente (${money(order.pending_amount)}).`);
+    const pendingBalance = Number(order.pending_amount ?? 0);
+    if (effectiveStatus === "Pago" && val > pendingBalance + 0.001) {
+      onNotify(`O valor excede o saldo pendente (${money(pendingBalance)}).`);
       return;
     }
 

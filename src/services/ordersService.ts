@@ -2,13 +2,23 @@ import type {
   Database,
   DeliveryRecord,
   DeliveryStatus,
-  EstablishmentRole,
   OrderItemRecord,
   OrderRecord,
   OrderStatus,
   ProductionStage,
   ProductionTaskRecord
 } from "../types/database";
+import { isLocalDataMode } from "../lib/dataMode";
+import {
+  enqueueLocalRead,
+  enqueueLocalWrite,
+  generateLocalUuid,
+  nowIso,
+  recalculateCustomerStats,
+  recalculateOrderTotals,
+  roundMoney,
+  type LocalDatabaseSnapshot
+} from "../lib/local/localStore";
 import { formatSupabaseError, requireSupabaseClient, type ServiceResult } from "./serviceUtils";
 
 export type NewOrderItemInput = {
@@ -46,7 +56,68 @@ export function productionStageToOrderStatus(stage: ProductionStage): OrderStatu
   }
 }
 
+function nextCodeFromOrders(orders: OrderRecord[], establishmentId: string): string {
+  let maxNum = 1000;
+  for (const row of orders) {
+    if (row.establishment_id !== establishmentId) continue;
+    const match = /^EF-(\d+)$/i.exec(row.code.trim());
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+  return `EF-${maxNum + 1}`;
+}
+
+function syncLocalDeliveryStatusForOrder(
+  db: LocalDatabaseSnapshot,
+  establishmentId: string,
+  orderId: string,
+  orderStatus: OrderStatus
+): void {
+  const delivery = db.deliveries.find(
+    d => d.establishment_id === establishmentId && d.order_id === orderId
+  );
+  if (!delivery) return;
+
+  const ts = nowIso();
+  if (orderStatus === "Entregue") {
+    delivery.status = "Entregue";
+    delivery.delivered_at = ts;
+    delivery.updated_at = ts;
+    return;
+  }
+
+  if (delivery.status === "Entregue") {
+    delivery.status = "Agendada";
+    delivery.delivered_at = null;
+    delivery.updated_at = ts;
+  }
+}
+
 export async function listOrders(establishmentId: string): Promise<ServiceResult<OrderRecord[]>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalRead(db =>
+        db.orders
+          .filter(o => o.establishment_id === establishmentId)
+          .sort((a, b) =>
+            `${a.delivery_date} ${a.delivery_time}`.localeCompare(
+              `${b.delivery_date} ${b.delivery_time}`
+            )
+          )
+      );
+      return { data };
+    } catch (err) {
+      return {
+        data: [],
+        error: err instanceof Error ? err.message : "Erro ao listar pedidos locais."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: [], error: clientError };
@@ -69,6 +140,24 @@ export async function listOrderItems(
   establishmentId: string,
   orderId?: string
 ): Promise<ServiceResult<OrderItemRecord[]>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalRead(db =>
+        db.order_items
+          .filter(
+            i => i.establishment_id === establishmentId && (!orderId || i.order_id === orderId)
+          )
+          .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      );
+      return { data };
+    } catch (err) {
+      return {
+        data: [],
+        error: err instanceof Error ? err.message : "Erro ao listar itens dos pedidos."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: [], error: clientError };
@@ -92,6 +181,10 @@ export async function listOrderItems(
 }
 
 export async function generateNextOrderCode(establishmentId: string): Promise<string> {
+  if (isLocalDataMode()) {
+    return enqueueLocalRead(db => nextCodeFromOrders(db.orders, establishmentId));
+  }
+
   const { client } = requireSupabaseClient();
   if (!client) {
     return `EF-${Date.now().toString().slice(-4)}`;
@@ -133,7 +226,6 @@ async function syncDeliveryStatusForOrder(
     return;
   }
 
-  // Se o pedido voltar de "Entregue" para um estágio anterior, reabre a entrega se ela estava marcada como Entregue
   await client
     .from("deliveries")
     .update({
@@ -159,18 +251,11 @@ export async function createOrder(
     notes?: string | null;
     address?: string | null;
     items?: NewOrderItemInput[];
-  },
-  role?: EstablishmentRole | null
-): Promise<ServiceResult<OrderRecord | null>> {
-  const { client, error: clientError } = requireSupabaseClient();
-  if (!client) {
-    return { data: null, error: clientError };
   }
-
+): Promise<ServiceResult<OrderRecord | null>> {
   const rawItems = payload.items ?? [];
   const hasItems = rawItems.length > 0;
 
-  // Pré-validação antes de criar o registro em `orders`, evitando pedidos órfãos
   if (hasItems) {
     for (const item of rawItems) {
       const qty = Number(item.quantity);
@@ -181,7 +266,132 @@ export async function createOrder(
         };
       }
     }
+  }
 
+  const deliveryTime = payload.delivery_time?.trim() || "10:00";
+
+  if (isLocalDataMode()) {
+    try {
+      const created = await enqueueLocalWrite(db => {
+        const productById = new Map(
+          db.products
+            .filter(p => p.establishment_id === establishmentId)
+            .map(p => [p.id, p])
+        );
+
+        if (hasItems) {
+          if (productById.size === 0) {
+            throw new Error(
+              "Nenhum produto válido encontrado neste estabelecimento para vincular ao pedido."
+            );
+          }
+          for (const item of rawItems) {
+            const found = productById.get(item.product_id);
+            if (!found) {
+              throw new Error(
+                "Um ou mais produtos selecionados não pertencem a este estabelecimento."
+              );
+            }
+            if (!found.active) {
+              throw new Error("Um dos produtos selecionados está inativo no catálogo.");
+            }
+          }
+        }
+
+        const ts = nowIso();
+        const code = payload.code?.trim() || nextCodeFromOrders(db.orders, establishmentId);
+        const orderId = generateLocalUuid();
+        const initialAmount = hasItems ? 0 : roundMoney(Math.max(0, Number(payload.amount) || 0));
+        const initialCost = hasItems ? 0 : roundMoney(Math.max(0, Number(payload.total_cost) || 0));
+
+        const order: OrderRecord = {
+          id: orderId,
+          establishment_id: establishmentId,
+          customer_id: payload.customer_id || null,
+          code,
+          customer_name: payload.customer_name.trim(),
+          item_summary: payload.item_summary.trim(),
+          delivery_date: payload.delivery_date,
+          delivery_time: deliveryTime,
+          amount: initialAmount,
+          total_cost: initialCost,
+          paid_amount: 0,
+          pending_amount: initialAmount,
+          payment_status: "Pendente",
+          status: "Confirmado",
+          notes: payload.notes?.trim() || null,
+          created_at: ts,
+          updated_at: ts
+        };
+        db.orders.push(order);
+
+        if (hasItems) {
+          for (const item of rawItems) {
+            const prod = productById.get(item.product_id)!;
+            const qty = Math.max(0.001, Number(item.quantity));
+            const unitPrice = roundMoney(item.unit_price ?? prod.sale_price);
+            const unitCost = roundMoney(item.unit_cost ?? prod.cost_price);
+            db.order_items.push({
+              id: generateLocalUuid(),
+              establishment_id: establishmentId,
+              order_id: orderId,
+              product_id: prod.id,
+              product_name: item.product_name ?? prod.name,
+              quantity: qty,
+              unit_price: unitPrice,
+              unit_cost: unitCost,
+              subtotal: roundMoney(qty * unitPrice),
+              total_cost: roundMoney(qty * unitCost),
+              notes: item.notes?.trim() || null,
+              created_at: ts,
+              updated_at: ts
+            });
+          }
+        }
+
+        db.production_tasks.push({
+          id: generateLocalUuid(),
+          establishment_id: establishmentId,
+          order_id: orderId,
+          stage: "A preparar",
+          scheduled_date: order.delivery_date,
+          scheduled_time: order.delivery_time,
+          notes: order.notes,
+          updated_at: ts
+        });
+
+        db.deliveries.push({
+          id: generateLocalUuid(),
+          establishment_id: establishmentId,
+          order_id: orderId,
+          scheduled_date: order.delivery_date,
+          scheduled_time: order.delivery_time,
+          address: payload.address?.trim() || null,
+          status: "Agendada",
+          dispatched_at: null,
+          delivered_at: null,
+          updated_at: ts
+        });
+
+        recalculateOrderTotals(db, orderId);
+        recalculateCustomerStats(db, establishmentId);
+        return order;
+      });
+      return { data: created };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao criar pedido local."
+      };
+    }
+  }
+
+  const { client, error: clientError } = requireSupabaseClient();
+  if (!client) {
+    return { data: null, error: clientError };
+  }
+
+  if (hasItems) {
     const { data: catalogProducts, error: productsError } = await client
       .from("products")
       .select("id, active")
@@ -191,7 +401,6 @@ export async function createOrder(
       return { data: null, error: formatSupabaseError(productsError) };
     }
 
-    // Se a consulta de catálogo retornou linhas, valida se todos os product_id pertencem ao estabelecimento e estão ativos
     if (Array.isArray(catalogProducts) && catalogProducts.length > 0) {
       const validProducts = new Map(catalogProducts.map(p => [p.id, p]));
       for (const item of rawItems) {
@@ -218,7 +427,6 @@ export async function createOrder(
   }
 
   const code = payload.code?.trim() || (await generateNextOrderCode(establishmentId));
-  const deliveryTime = payload.delivery_time?.trim() || "10:00";
 
   const insertBody = {
     establishment_id: establishmentId,
@@ -274,7 +482,6 @@ export async function createOrder(
     }
   }
 
-  // Cria tarefas vinculadas de produção e entrega para manter todas as visões sincronizadas
   const [prodTaskRes, deliveryTaskRes] = await Promise.all([
     client.from("production_tasks").upsert(
       {
@@ -309,7 +516,6 @@ export async function createOrder(
     };
   }
 
-  // Recarrega o pedido para refletir totais recalculados pelos triggers de order_items
   const { data: refreshed } = await client
     .from("orders")
     .select("*")
@@ -332,9 +538,62 @@ export async function updateOrder(
     amount?: number;
     total_cost?: number;
     notes?: string | null;
-  },
-  _role?: EstablishmentRole | null
+  }
 ): Promise<ServiceResult<OrderRecord | null>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        const order = db.orders.find(
+          o => o.establishment_id === establishmentId && o.id === orderId
+        );
+        if (!order) {
+          throw new Error("Pedido não encontrado neste estabelecimento.");
+        }
+
+        if (payload.customer_id !== undefined) order.customer_id = payload.customer_id || null;
+        if (payload.customer_name !== undefined) order.customer_name = payload.customer_name.trim();
+        if (payload.item_summary !== undefined) order.item_summary = payload.item_summary.trim();
+        if (payload.delivery_date !== undefined) order.delivery_date = payload.delivery_date;
+        if (payload.delivery_time !== undefined) order.delivery_time = payload.delivery_time;
+        if (payload.notes !== undefined) order.notes = payload.notes?.trim() || null;
+        if (payload.amount !== undefined) order.amount = Math.max(0, Number(payload.amount) || 0);
+        if (payload.total_cost !== undefined) {
+          order.total_cost = Math.max(0, Number(payload.total_cost) || 0);
+        }
+
+        const ts = nowIso();
+        if (payload.delivery_date !== undefined || payload.delivery_time !== undefined) {
+          const prodTask = db.production_tasks.find(
+            t => t.establishment_id === establishmentId && t.order_id === orderId
+          );
+          if (prodTask) {
+            if (payload.delivery_date !== undefined) prodTask.scheduled_date = payload.delivery_date;
+            if (payload.delivery_time !== undefined) prodTask.scheduled_time = payload.delivery_time;
+            prodTask.updated_at = ts;
+          }
+          const delivery = db.deliveries.find(
+            d => d.establishment_id === establishmentId && d.order_id === orderId
+          );
+          if (delivery) {
+            if (payload.delivery_date !== undefined) delivery.scheduled_date = payload.delivery_date;
+            if (payload.delivery_time !== undefined) delivery.scheduled_time = payload.delivery_time;
+            delivery.updated_at = ts;
+          }
+        }
+
+        recalculateOrderTotals(db, orderId);
+        recalculateCustomerStats(db, establishmentId);
+        return order;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao atualizar pedido."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
@@ -389,6 +648,39 @@ export async function updateOrderStatus(
   orderId: string,
   status: OrderStatus
 ): Promise<ServiceResult<OrderRecord | null>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        const order = db.orders.find(
+          o => o.establishment_id === establishmentId && o.id === orderId
+        );
+        if (!order) {
+          throw new Error("Pedido não encontrado neste estabelecimento.");
+        }
+        const ts = nowIso();
+        order.status = status;
+        order.updated_at = ts;
+
+        const nextStage = orderStatusToProductionStage(status);
+        const task = db.production_tasks.find(
+          t => t.establishment_id === establishmentId && t.order_id === orderId
+        );
+        if (task) {
+          task.stage = nextStage;
+          task.updated_at = ts;
+        }
+        syncLocalDeliveryStatusForOrder(db, establishmentId, orderId, status);
+        return order;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao atualizar status do pedido."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
@@ -423,12 +715,49 @@ export async function deleteOrder(
   establishmentId: string,
   orderId: string
 ): Promise<ServiceResult<boolean>> {
+  if (isLocalDataMode()) {
+    try {
+      await enqueueLocalWrite(db => {
+        const hasPayments = db.payments.some(
+          p => p.establishment_id === establishmentId && p.order_id === orderId
+        );
+        if (hasPayments) {
+          throw new Error(
+            "Este pedido possui pagamentos registrados no histórico e não pode ser excluído."
+          );
+        }
+        const idx = db.orders.findIndex(
+          o => o.establishment_id === establishmentId && o.id === orderId
+        );
+        if (idx < 0) {
+          throw new Error("Pedido não encontrado neste estabelecimento.");
+        }
+        db.orders.splice(idx, 1);
+        db.order_items = db.order_items.filter(
+          i => !(i.establishment_id === establishmentId && i.order_id === orderId)
+        );
+        db.production_tasks = db.production_tasks.filter(
+          t => !(t.establishment_id === establishmentId && t.order_id === orderId)
+        );
+        db.deliveries = db.deliveries.filter(
+          d => !(d.establishment_id === establishmentId && d.order_id === orderId)
+        );
+        recalculateCustomerStats(db, establishmentId);
+      });
+      return { data: true };
+    } catch (err) {
+      return {
+        data: false,
+        error: err instanceof Error ? err.message : "Erro ao excluir pedido."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: false, error: clientError };
   }
 
-  // Preserva histórico de pagamentos: nunca remove pagamentos automaticamente para permitir exclusão
   const { count, error: countError } = await client
     .from("payments")
     .select("id", { count: "exact", head: true })
@@ -463,9 +792,57 @@ export async function deleteOrder(
 export async function addOrderItem(
   establishmentId: string,
   orderId: string,
-  item: NewOrderItemInput,
-  _role?: EstablishmentRole | null
+  item: NewOrderItemInput
 ): Promise<ServiceResult<OrderItemRecord | null>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        const order = db.orders.find(
+          o => o.establishment_id === establishmentId && o.id === orderId
+        );
+        if (!order) {
+          throw new Error("Pedido não encontrado neste estabelecimento.");
+        }
+        const product = db.products.find(
+          p => p.establishment_id === establishmentId && p.id === item.product_id
+        );
+        if (!product) {
+          throw new Error("Produto não encontrado neste estabelecimento.");
+        }
+        const ts = nowIso();
+        const qty = Math.max(0.001, Number(item.quantity) || 1);
+        const unitPrice = roundMoney(item.unit_price ?? product.sale_price);
+        const unitCost = roundMoney(item.unit_cost ?? product.cost_price);
+
+        const created: OrderItemRecord = {
+          id: generateLocalUuid(),
+          establishment_id: establishmentId,
+          order_id: orderId,
+          product_id: product.id,
+          product_name: item.product_name ?? product.name,
+          quantity: qty,
+          unit_price: unitPrice,
+          unit_cost: unitCost,
+          subtotal: roundMoney(qty * unitPrice),
+          total_cost: roundMoney(qty * unitCost),
+          notes: item.notes?.trim() || null,
+          created_at: ts,
+          updated_at: ts
+        };
+        db.order_items.push(created);
+        recalculateOrderTotals(db, orderId);
+        recalculateCustomerStats(db, establishmentId);
+        return created;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao incluir item no pedido."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
@@ -500,9 +877,42 @@ export async function updateOrderItem(
     unit_price?: number;
     unit_cost?: number;
     notes?: string | null;
-  },
-  _role?: EstablishmentRole | null
+  }
 ): Promise<ServiceResult<OrderItemRecord | null>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        const item = db.order_items.find(
+          i => i.establishment_id === establishmentId && i.id === itemId
+        );
+        if (!item) {
+          throw new Error("Item do pedido não encontrado.");
+        }
+        item.quantity = Math.max(0.001, Number(payload.quantity) || 1);
+        if (payload.unit_price !== undefined) {
+          item.unit_price = roundMoney(Math.max(0, Number(payload.unit_price) || 0));
+        }
+        if (payload.unit_cost !== undefined) {
+          item.unit_cost = roundMoney(Math.max(0, Number(payload.unit_cost) || 0));
+        }
+        item.notes = payload.notes?.trim() || null;
+        item.subtotal = roundMoney(item.quantity * item.unit_price);
+        item.total_cost = roundMoney(item.quantity * item.unit_cost);
+        item.updated_at = nowIso();
+
+        recalculateOrderTotals(db, item.order_id);
+        recalculateCustomerStats(db, establishmentId);
+        return item;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao atualizar item do pedido."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
@@ -534,6 +944,38 @@ export async function deleteOrderItem(
   establishmentId: string,
   itemId: string
 ): Promise<ServiceResult<boolean>> {
+  if (isLocalDataMode()) {
+    try {
+      await enqueueLocalWrite(db => {
+        const idx = db.order_items.findIndex(
+          i => i.establishment_id === establishmentId && i.id === itemId
+        );
+        if (idx < 0) {
+          throw new Error("Item do pedido não encontrado.");
+        }
+        const orderId = db.order_items[idx].order_id;
+        db.order_items.splice(idx, 1);
+
+        const remaining = db.order_items.filter(i => i.order_id === orderId);
+        if (remaining.length === 0) {
+          const order = db.orders.find(o => o.id === orderId);
+          if (order) {
+            order.amount = 0;
+            order.total_cost = 0;
+          }
+        }
+        recalculateOrderTotals(db, orderId);
+        recalculateCustomerStats(db, establishmentId);
+      });
+      return { data: true };
+    } catch (err) {
+      return {
+        data: false,
+        error: err instanceof Error ? err.message : "Erro ao remover item do pedido."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: false, error: clientError };
@@ -554,6 +996,26 @@ export async function deleteOrderItem(
 export async function listProductionTasks(
   establishmentId: string
 ): Promise<ServiceResult<ProductionTaskRecord[]>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalRead(db =>
+        db.production_tasks
+          .filter(t => t.establishment_id === establishmentId)
+          .sort((a, b) =>
+            `${a.scheduled_date} ${a.scheduled_time}`.localeCompare(
+              `${b.scheduled_date} ${b.scheduled_time}`
+            )
+          )
+      );
+      return { data };
+    } catch (err) {
+      return {
+        data: [],
+        error: err instanceof Error ? err.message : "Erro ao listar fila de produção."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: [], error: clientError };
@@ -576,6 +1038,44 @@ export async function upsertProductionTaskForOrder(
   establishmentId: string,
   order: Pick<OrderRecord, "id" | "delivery_date" | "delivery_time" | "status" | "notes">
 ): Promise<ServiceResult<ProductionTaskRecord | null>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        const ts = nowIso();
+        let task = db.production_tasks.find(
+          t => t.establishment_id === establishmentId && t.order_id === order.id
+        );
+        const stage = orderStatusToProductionStage(order.status);
+        if (!task) {
+          task = {
+            id: generateLocalUuid(),
+            establishment_id: establishmentId,
+            order_id: order.id,
+            stage,
+            scheduled_date: order.delivery_date,
+            scheduled_time: order.delivery_time,
+            notes: order.notes,
+            updated_at: ts
+          };
+          db.production_tasks.push(task);
+        } else {
+          task.stage = stage;
+          task.scheduled_date = order.delivery_date;
+          task.scheduled_time = order.delivery_time;
+          task.notes = order.notes;
+          task.updated_at = ts;
+        }
+        return task;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao salvar tarefa de produção."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
@@ -608,6 +1108,39 @@ export async function updateProductionStage(
   taskId: string,
   stage: ProductionStage
 ): Promise<ServiceResult<ProductionTaskRecord | null>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        const task = db.production_tasks.find(
+          t => t.establishment_id === establishmentId && t.id === taskId
+        );
+        if (!task) {
+          throw new Error("Tarefa de produção não encontrada.");
+        }
+        const ts = nowIso();
+        task.stage = stage;
+        task.updated_at = ts;
+
+        const nextOrderStatus = productionStageToOrderStatus(stage);
+        const order = db.orders.find(
+          o => o.establishment_id === establishmentId && o.id === task.order_id
+        );
+        if (order) {
+          order.status = nextOrderStatus;
+          order.updated_at = ts;
+        }
+        syncLocalDeliveryStatusForOrder(db, establishmentId, task.order_id, nextOrderStatus);
+        return task;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao atualizar etapa de produção."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
@@ -639,6 +1172,26 @@ export async function updateProductionStage(
 }
 
 export async function listDeliveries(establishmentId: string): Promise<ServiceResult<DeliveryRecord[]>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalRead(db =>
+        db.deliveries
+          .filter(d => d.establishment_id === establishmentId)
+          .sort((a, b) =>
+            `${a.scheduled_date} ${a.scheduled_time}`.localeCompare(
+              `${b.scheduled_date} ${b.scheduled_time}`
+            )
+          )
+      );
+      return { data };
+    } catch (err) {
+      return {
+        data: [],
+        error: err instanceof Error ? err.message : "Erro ao listar entregas."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: [], error: clientError };
@@ -667,13 +1220,70 @@ export async function upsertDeliveryForOrder(
     status?: DeliveryStatus;
   }
 ): Promise<ServiceResult<DeliveryRecord | null>> {
+  const status: DeliveryStatus = payload.status ?? "Agendada";
+  const now = nowIso();
+
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        let delivery = db.deliveries.find(
+          d => d.establishment_id === establishmentId && d.order_id === payload.order_id
+        );
+        if (!delivery) {
+          delivery = {
+            id: generateLocalUuid(),
+            establishment_id: establishmentId,
+            order_id: payload.order_id,
+            scheduled_date: payload.scheduled_date,
+            scheduled_time: payload.scheduled_time || "10:00",
+            address: payload.address?.trim() || null,
+            status,
+            dispatched_at: status === "Em rota" ? now : null,
+            delivered_at: status === "Entregue" ? now : null,
+            updated_at: now
+          };
+          db.deliveries.push(delivery);
+        } else {
+          delivery.scheduled_date = payload.scheduled_date;
+          delivery.scheduled_time = payload.scheduled_time || "10:00";
+          delivery.address = payload.address?.trim() || null;
+          delivery.status = status;
+          delivery.dispatched_at = status === "Em rota" ? now : delivery.dispatched_at;
+          delivery.delivered_at = status === "Entregue" ? now : null;
+          delivery.updated_at = now;
+        }
+
+        if (status === "Entregue") {
+          const order = db.orders.find(
+            o => o.establishment_id === establishmentId && o.id === delivery!.order_id
+          );
+          if (order) {
+            order.status = "Entregue";
+            order.updated_at = now;
+          }
+          const task = db.production_tasks.find(
+            t => t.establishment_id === establishmentId && t.order_id === delivery!.order_id
+          );
+          if (task) {
+            task.stage = "Concluído";
+            task.updated_at = now;
+          }
+        }
+        return delivery;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao salvar entrega."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
   }
-
-  const status: DeliveryStatus = payload.status ?? "Agendada";
-  const nowIso = new Date().toISOString();
 
   const { data, error } = await client
     .from("deliveries")
@@ -685,17 +1295,33 @@ export async function upsertDeliveryForOrder(
         scheduled_time: payload.scheduled_time || "10:00",
         address: payload.address?.trim() || null,
         status,
-        dispatched_at: status === "Em rota" ? nowIso : null,
-        delivered_at: status === "Entregue" ? nowIso : null
+        dispatched_at: status === "Em rota" ? now : null,
+        delivered_at: status === "Entregue" ? now : null
       },
       { onConflict: "order_id" }
     )
     .select("*")
     .single();
 
-  if (error) {
+  if (error || !data) {
     return { data: null, error: formatSupabaseError(error) };
   }
+
+  if (status === "Entregue") {
+    await Promise.all([
+      client
+        .from("orders")
+        .update({ status: "Entregue" })
+        .eq("establishment_id", establishmentId)
+        .eq("id", data.order_id),
+      client
+        .from("production_tasks")
+        .update({ stage: "Concluído" })
+        .eq("establishment_id", establishmentId)
+        .eq("order_id", data.order_id)
+    ]);
+  }
+
   return { data };
 }
 
@@ -709,6 +1335,81 @@ export async function updateDelivery(
     scheduled_time?: string;
   }
 ): Promise<ServiceResult<DeliveryRecord | null>> {
+  if (isLocalDataMode()) {
+    try {
+      const data = await enqueueLocalWrite(db => {
+        const delivery = db.deliveries.find(
+          d => d.establishment_id === establishmentId && d.id === deliveryId
+        );
+        if (!delivery) {
+          throw new Error("Entrega não encontrada.");
+        }
+        const ts = nowIso();
+        if (payload.address !== undefined) delivery.address = payload.address?.trim() || null;
+        if (payload.scheduled_date !== undefined) delivery.scheduled_date = payload.scheduled_date;
+        if (payload.scheduled_time !== undefined) delivery.scheduled_time = payload.scheduled_time;
+        if (payload.status !== undefined) {
+          delivery.status = payload.status;
+          if (payload.status === "Em rota") {
+            delivery.dispatched_at = ts;
+            delivery.delivered_at = null;
+          } else if (payload.status === "Entregue") {
+            delivery.delivered_at = ts;
+          } else if (payload.status === "Agendada" || payload.status === "Cancelada") {
+            delivery.delivered_at = null;
+          }
+        }
+        delivery.updated_at = ts;
+
+        if (payload.status === "Entregue") {
+          const order = db.orders.find(
+            o => o.establishment_id === establishmentId && o.id === delivery.order_id
+          );
+          if (order) {
+            order.status = "Entregue";
+            order.updated_at = ts;
+          }
+          const task = db.production_tasks.find(
+            t => t.establishment_id === establishmentId && t.order_id === delivery.order_id
+          );
+          if (task) {
+            task.stage = "Concluído";
+            task.updated_at = ts;
+          }
+        } else if (payload.status === "Agendada" || payload.status === "Em rota") {
+          const order = db.orders.find(
+            o =>
+              o.establishment_id === establishmentId &&
+              o.id === delivery.order_id &&
+              o.status === "Entregue"
+          );
+          if (order) {
+            order.status = "Pronto";
+            order.updated_at = ts;
+          }
+          const task = db.production_tasks.find(
+            t =>
+              t.establishment_id === establishmentId &&
+              t.order_id === delivery.order_id &&
+              t.stage === "Concluído"
+          );
+          if (task) {
+            task.stage = "Prontos";
+            task.updated_at = ts;
+          }
+        }
+
+        return delivery;
+      });
+      return { data };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : "Erro ao atualizar entrega."
+      };
+    }
+  }
+
   const { client, error: clientError } = requireSupabaseClient();
   if (!client) {
     return { data: null, error: clientError };
@@ -756,7 +1457,6 @@ export async function updateDelivery(
         .eq("order_id", data.order_id)
     ]);
   } else if (payload.status === "Agendada" || payload.status === "Em rota") {
-    // Se a entrega foi reaberta a partir de "Entregue", volta pedido e produção para "Pronto" / "Prontos"
     await Promise.all([
       client
         .from("orders")

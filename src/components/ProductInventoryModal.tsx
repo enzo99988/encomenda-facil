@@ -51,8 +51,9 @@ export function ProductInventoryModal({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const minParsed = Number(minQuantity);
-  const maxTrimmed = maxQuantity.trim();
+  const normalizeNumberInput = (raw: string) => raw.trim().replace(",", ".");
+  const minParsed = Number(normalizeNumberInput(minQuantity));
+  const maxTrimmed = normalizeNumberInput(maxQuantity);
   const maxParsed = maxTrimmed !== "" ? Number(maxTrimmed) : null;
   const hasInvalidMaxLimit =
     maxParsed !== null &&
@@ -70,8 +71,8 @@ export function ProductInventoryModal({
   const handleSave = async (e?: FormEvent) => {
     e?.preventDefault();
 
-    const parsedQty = Number(quantity);
-    if (!Number.isFinite(parsedQty) || parsedQty < 0) {
+    const parsedQty = Number(normalizeNumberInput(quantity));
+    if (normalizeNumberInput(quantity) === "" || !Number.isFinite(parsedQty) || parsedQty < 0) {
       onNotify("Informe uma quantidade atual válida (maior ou igual a zero).");
       return;
     }
@@ -82,9 +83,26 @@ export function ProductInventoryModal({
       return;
     }
 
-    const costNum = Math.max(0, Number(costPrice) || 0);
-    const saleNum = Math.max(0, Number(salePrice) || 0);
-    const minNum = Math.max(0, Number(minQuantity) || 0);
+    const costRaw = normalizeNumberInput(costPrice);
+    const costNum = costRaw === "" ? 0 : Number(costRaw);
+    if (!Number.isFinite(costNum) || costNum < 0) {
+      onNotify("Informe um preço de custo válido (maior ou igual a zero).");
+      return;
+    }
+
+    const saleRaw = normalizeNumberInput(salePrice);
+    const saleNum = saleRaw === "" ? 0 : Number(saleRaw);
+    if (!Number.isFinite(saleNum) || saleNum < 0) {
+      onNotify("Informe um preço de venda válido (maior ou igual a zero).");
+      return;
+    }
+
+    const minRaw = normalizeNumberInput(minQuantity);
+    const minNum = minRaw === "" ? 0 : Number(minRaw);
+    if (!Number.isFinite(minNum) || minNum < 0) {
+      onNotify("Informe um estoque mínimo válido (maior ou igual a zero).");
+      return;
+    }
 
     if (maxTrimmed !== "") {
       if (maxParsed === null || !Number.isFinite(maxParsed) || maxParsed < 0) {
@@ -196,7 +214,7 @@ export function ProductInventoryModal({
           </button>
         </div>
 
-        <form onSubmit={handleSave}>
+        <form onSubmit={e => void handleSave(e)} noValidate>
           <label>
             Nome do produto ou insumo
             <input

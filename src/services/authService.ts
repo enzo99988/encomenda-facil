@@ -14,8 +14,46 @@ export type AuthUrlCallbackInfo = {
   shouldCleanUrl: boolean;
 };
 
+function logAuthDevError(context: string, err: unknown): void {
+  const isDev = Boolean((import.meta as { env?: Record<string, unknown> }).env?.DEV);
+  if (!isDev) return;
+  const safeMsg = err instanceof Error ? err.message : typeof err === "string" ? err : "Erro desconhecido";
+  console.warn(`[SupabaseAuth:${context}]`, safeMsg);
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === "object" && err !== null && "message" in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim()) return msg;
+  }
+  if (typeof err === "string" && err.trim()) return err;
+  return fallback;
+}
+
 export function translateAuthError(message: string): string {
   const lower = message.toLowerCase();
+  if (
+    lower.includes("timeout") ||
+    lower.includes("timed out") ||
+    lower.includes("aborterror") ||
+    lower.includes("signal is aborted") ||
+    lower.includes("tempo limite")
+  ) {
+    return "O servidor de autenticação demorou para responder. Verifique sua conexão e tente novamente.";
+  }
+  if (
+    lower.includes("failed to fetch") ||
+    lower.includes("fetch failed") ||
+    lower.includes("networkerror") ||
+    lower.includes("network request failed") ||
+    lower.includes("load failed") ||
+    lower.includes("enotfound") ||
+    lower.includes("econnrefused") ||
+    lower.includes("err_name_not_resolved")
+  ) {
+    return "Não foi possível conectar ao servidor do Supabase. Verifique sua conexão e as variáveis do projeto.";
+  }
   if (lower.includes("invalid login credentials")) {
     return "E-mail ou senha incorretos.";
   }
@@ -25,14 +63,35 @@ export function translateAuthError(message: string): string {
   if (lower.includes("user already registered")) {
     return "Já existe uma conta cadastrada com este e-mail.";
   }
+  if (lower.includes("signup is disabled") || lower.includes("signups not allowed") || lower.includes("signup_disabled")) {
+    return "O cadastro de novas contas está desativado nas configurações do Supabase.";
+  }
+  if (lower.includes("email logins are disabled") || lower.includes("email_provider_disabled")) {
+    return "O login com e-mail e senha está desativado nas configurações do Supabase.";
+  }
   if (lower.includes("password should be at least")) {
     return "A senha precisa ter pelo menos 6 caracteres.";
+  }
+  if (lower.includes("weak_password") || lower.includes("weak password")) {
+    return "A senha informada é muito fraca. Escolha uma senha mais segura.";
   }
   if (lower.includes("new password should be different")) {
     return "A nova senha deve ser diferente da senha atual.";
   }
   if (lower.includes("auth session missing")) {
     return "Sessão de recuperação expirada ou ausente. Solicite um novo link de redefinição de senha.";
+  }
+  if (
+    lower.includes("jwt expired") ||
+    lower.includes("invalid jwt") ||
+    lower.includes("bad_jwt") ||
+    lower.includes("refresh_token_not_found") ||
+    lower.includes("refresh token not found") ||
+    lower.includes("invalid refresh token") ||
+    lower.includes("session_not_found") ||
+    lower.includes("session expired")
+  ) {
+    return "Sua sessão expirou. Entre novamente para continuar.";
   }
   if (
     lower.includes("otp_expired") ||
@@ -84,19 +143,29 @@ export async function signInWithEmail(email: string, password: string): Promise<
     return { user: null, session: null, error: "Supabase não configurado neste ambiente." };
   }
 
-  const { data, error } = await client.auth.signInWithPassword({
-    email: email.trim(),
-    password
-  });
+  try {
+    const { data, error } = await client.auth.signInWithPassword({
+      email: email.trim(),
+      password
+    });
 
-  if (error) {
-    return { user: null, session: null, error: translateAuthError(error.message) };
+    if (error) {
+      logAuthDevError("signInWithEmail", error);
+      return { user: null, session: null, error: translateAuthError(error.message) };
+    }
+
+    return {
+      user: data.user ?? null,
+      session: data.session ?? null
+    };
+  } catch (err) {
+    logAuthDevError("signInWithEmail:catch", err);
+    return {
+      user: null,
+      session: null,
+      error: translateAuthError(extractErrorMessage(err, "Erro ao conectar para realizar login."))
+    };
   }
-
-  return {
-    user: data.user ?? null,
-    session: data.session ?? null
-  };
 }
 
 export async function signUpWithEmail(
@@ -123,21 +192,31 @@ export async function signUpWithEmail(
     options.emailRedirectTo = redirectOrigin;
   }
 
-  const { data, error } = await client.auth.signUp({
-    email: email.trim(),
-    password,
-    options: Object.keys(options).length > 0 ? options : undefined
-  });
+  try {
+    const { data, error } = await client.auth.signUp({
+      email: email.trim(),
+      password,
+      options: Object.keys(options).length > 0 ? options : undefined
+    });
 
-  if (error) {
-    return { user: null, session: null, error: translateAuthError(error.message) };
+    if (error) {
+      logAuthDevError("signUpWithEmail", error);
+      return { user: null, session: null, error: translateAuthError(error.message) };
+    }
+
+    return {
+      user: data.user ?? null,
+      session: data.session ?? null,
+      needsEmailConfirmation: !data.session
+    };
+  } catch (err) {
+    logAuthDevError("signUpWithEmail:catch", err);
+    return {
+      user: null,
+      session: null,
+      error: translateAuthError(extractErrorMessage(err, "Erro ao conectar para criar conta."))
+    };
   }
-
-  return {
-    user: data.user ?? null,
-    session: data.session ?? null,
-    needsEmailConfirmation: !data.session
-  };
 }
 
 export async function sendPasswordReset(email: string): Promise<{ error?: string }> {
@@ -146,14 +225,22 @@ export async function sendPasswordReset(email: string): Promise<{ error?: string
     return { error: "Supabase não configurado neste ambiente." };
   }
 
-  const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
-    redirectTo: typeof window !== "undefined" ? window.location.origin : undefined
-  });
+  try {
+    const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: typeof window !== "undefined" ? window.location.origin : undefined
+    });
 
-  if (error) {
-    return { error: translateAuthError(error.message) };
+    if (error) {
+      logAuthDevError("sendPasswordReset", error);
+      return { error: translateAuthError(error.message) };
+    }
+    return {};
+  } catch (err) {
+    logAuthDevError("sendPasswordReset:catch", err);
+    return {
+      error: translateAuthError(extractErrorMessage(err, "Erro ao enviar e-mail de recuperação."))
+    };
   }
-  return {};
 }
 
 export async function updateUserPassword(newPassword: string): Promise<{ error?: string }> {
@@ -162,11 +249,71 @@ export async function updateUserPassword(newPassword: string): Promise<{ error?:
     return { error: "Supabase não configurado neste ambiente." };
   }
 
-  const { error } = await client.auth.updateUser({ password: newPassword });
-  if (error) {
-    return { error: translateAuthError(error.message) };
+  try {
+    const { error } = await client.auth.updateUser({ password: newPassword });
+    if (error) {
+      logAuthDevError("updateUserPassword", error);
+      return { error: translateAuthError(error.message) };
+    }
+    return {};
+  } catch (err) {
+    logAuthDevError("updateUserPassword:catch", err);
+    return {
+      error: translateAuthError(extractErrorMessage(err, "Erro ao atualizar senha."))
+    };
   }
-  return {};
+}
+
+export function isSessionExpiringSoon(
+  session: Pick<Session, "expires_at"> | null | undefined,
+  leewaySeconds = 60
+): boolean {
+  if (!session?.expires_at) return false;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  return session.expires_at <= nowSeconds + leewaySeconds;
+}
+
+export async function refreshActiveSession(): Promise<AuthActionResult> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { user: null, session: null, error: "Supabase não configurado neste ambiente." };
+  }
+
+  try {
+    const { data, error } = await client.auth.refreshSession();
+    if (error || !data.session?.user) {
+      if (error) logAuthDevError("refreshActiveSession", error);
+      return {
+        user: null,
+        session: null,
+        error: error
+          ? translateAuthError(error.message)
+          : "Sua sessão expirou. Entre novamente para continuar."
+      };
+    }
+
+    return {
+      user: data.session.user,
+      session: data.session
+    };
+  } catch (err) {
+    logAuthDevError("refreshActiveSession:catch", err);
+    return {
+      user: null,
+      session: null,
+      error: translateAuthError(extractErrorMessage(err, "Erro ao renovar sessão."))
+    };
+  }
+}
+
+export async function forceLocalSignOut(): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    await client.auth.signOut({ scope: "local" });
+  } catch {
+    // Ignora falhas ao limpar sessão local expirada
+  }
 }
 
 export async function signOutUser(): Promise<{ error?: string }> {
@@ -175,9 +322,21 @@ export async function signOutUser(): Promise<{ error?: string }> {
     return { error: "Supabase não configurado neste ambiente." };
   }
 
-  const { error } = await client.auth.signOut();
-  if (error) {
-    return { error: translateAuthError(error.message) };
+  try {
+    const { error } = await client.auth.signOut();
+    if (error) {
+      logAuthDevError("signOutUser", error);
+      try {
+        await client.auth.signOut({ scope: "local" });
+        return {};
+      } catch {
+        return { error: translateAuthError(error.message) };
+      }
+    }
+    return {};
+  } catch (err) {
+    logAuthDevError("signOutUser:catch", err);
+    await forceLocalSignOut();
+    return {};
   }
-  return {};
 }

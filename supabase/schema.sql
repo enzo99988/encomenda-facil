@@ -1049,7 +1049,7 @@ alter table public.deliveries enable row level security;
 drop policy if exists "establishments_select_member" on public.establishments;
 create policy "establishments_select_member" on public.establishments
   for select to authenticated
-  using (public.is_establishment_member(id));
+  using (auth.uid() = owner_id or public.is_establishment_member(id));
 
 drop policy if exists "establishments_insert_owner" on public.establishments;
 create policy "establishments_insert_owner" on public.establishments
@@ -1071,7 +1071,7 @@ create policy "establishments_delete_owner" on public.establishments
 drop policy if exists "members_select_same_establishment" on public.establishment_members;
 create policy "members_select_same_establishment" on public.establishment_members
   for select to authenticated
-  using (public.is_establishment_member(establishment_id));
+  using (user_id = auth.uid() or public.is_establishment_member(establishment_id));
 
 drop policy if exists "members_manage_owner" on public.establishment_members;
 drop policy if exists "members_insert_owner" on public.establishment_members;

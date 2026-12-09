@@ -1,6 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Check, Package, Plus, X } from "lucide-react";
-import { updateInventoryQuantity, type ProductWithInventory } from "../services";
+import {
+  ensureInventoryItem,
+  updateInventoryQuantity,
+  type ProductWithInventory
+} from "../services";
 
 type MovementType = "in" | "out" | "set";
 
@@ -21,24 +25,25 @@ export function StockMovementModal({
   onNotify: (msg: string) => void;
   onOpenNewProduct?: () => void;
 }) {
-  const itemsWithInventory = products.filter(p => p.inventory !== null);
+  const selectableProducts = products;
   const [selectedProductId, setSelectedProductId] = useState(
-    initialProductId ?? itemsWithInventory[0]?.product.id ?? ""
+    initialProductId ?? selectableProducts[0]?.product.id ?? ""
   );
   const [movementType, setMovementType] = useState<MovementType>("in");
   const [amountInput, setAmountInput] = useState("1");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!selectedProductId && itemsWithInventory[0]?.product.id) {
-      setSelectedProductId(itemsWithInventory[0].product.id);
+    if (!selectedProductId && selectableProducts[0]?.product.id) {
+      setSelectedProductId(selectableProducts[0].product.id);
     }
-  }, [itemsWithInventory, selectedProductId]);
+  }, [selectableProducts, selectedProductId]);
 
-  const selectedItem = itemsWithInventory.find(p => p.product.id === selectedProductId) ?? null;
+  const selectedItem = selectableProducts.find(p => p.product.id === selectedProductId) ?? null;
   const currentQty = Number(selectedItem?.inventory?.quantity ?? 0);
   const parsedAmount = Number(amountInput.replace(",", "."));
-  const isAmountValid = Number.isFinite(parsedAmount) && (movementType === "set" ? parsedAmount >= 0 : parsedAmount > 0);
+  const isAmountValid =
+    Number.isFinite(parsedAmount) && (movementType === "set" ? parsedAmount >= 0 : parsedAmount > 0);
 
   const previewNextQty = !isAmountValid
     ? currentQty
@@ -50,8 +55,8 @@ export function StockMovementModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedItem || !selectedItem.inventory) {
-      onNotify("Selecione um item com controle de estoque.");
+    if (!selectedItem) {
+      onNotify("Selecione um produto ou insumo.");
       return;
     }
     if (!isAmountValid) {
@@ -65,7 +70,13 @@ export function StockMovementModal({
 
     setBusy(true);
     try {
-      const res = await updateInventoryQuantity(establishmentId, selectedItem.inventory.id, previewNextQty);
+      const res = selectedItem.inventory
+        ? await updateInventoryQuantity(establishmentId, selectedItem.inventory.id, previewNextQty)
+        : await ensureInventoryItem(establishmentId, selectedItem.product.id, {
+            quantity: previewNextQty,
+            min_quantity: 5,
+            max_quantity: null
+          });
 
       if (res.error) {
         onNotify(`Erro ao atualizar estoque: ${res.error}`);
@@ -95,7 +106,7 @@ export function StockMovementModal({
           </button>
         </div>
 
-        {itemsWithInventory.length === 0 ? (
+        {selectableProducts.length === 0 ? (
           <>
             <div className="soft-note" style={{ marginTop: 0, marginBottom: "16px" }}>
               <Package size={15} /> Ainda não há produtos ou insumos cadastrados no estoque.
@@ -126,7 +137,7 @@ export function StockMovementModal({
                 value={selectedProductId}
                 onChange={e => setSelectedProductId(e.target.value)}
               >
-                {itemsWithInventory.map(item => (
+                {selectableProducts.map(item => (
                   <option key={item.product.id} value={item.product.id}>
                     {item.product.name} ({item.inventory?.quantity ?? 0} {item.product.unit})
                   </option>
@@ -134,7 +145,7 @@ export function StockMovementModal({
               </select>
             </label>
 
-            {selectedItem?.inventory && (
+            {selectedItem && (
               <div className="subform-box" style={{ marginBottom: "14px" }}>
                 <div className="customer-modal-summary">
                   <div>
@@ -151,8 +162,9 @@ export function StockMovementModal({
                   </div>
                 </div>
                 <span className="field-hint" style={{ display: "block", marginTop: "8px" }}>
-                  Mínimo: {selectedItem.inventory.min_quantity} {selectedItem.product.unit}
-                  {selectedItem.inventory.max_quantity !== null
+                  Mínimo: {selectedItem.inventory?.min_quantity ?? 5} {selectedItem.product.unit}
+                  {selectedItem.inventory?.max_quantity !== null &&
+                  selectedItem.inventory?.max_quantity !== undefined
                     ? ` · Máximo: ${selectedItem.inventory.max_quantity} ${selectedItem.product.unit}`
                     : " · Sem limite máximo"}
                 </span>

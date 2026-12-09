@@ -573,47 +573,6 @@ export async function resolveTargetDemoEstablishment(
     };
   }
 
-  const { data: memberRow, error: memberError } = await adminClient
-    .from("establishment_members")
-    .select("establishment_id")
-    .eq("user_id", matchedUser.id)
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-
-  if (memberError) {
-    return {
-      data: null,
-      error: `Erro ao consultar vínculo de estabelecimento para ${targetEmail}: ${memberError.message}`
-    };
-  }
-
-  if (memberRow?.establishment_id) {
-    const { data: linkedEstablishment, error: linkedError } = await adminClient
-      .from("establishments")
-      .select("id, name")
-      .eq("id", memberRow.establishment_id)
-      .maybeSingle();
-
-    if (linkedError) {
-      return {
-        data: null,
-        error: `Erro ao carregar estabelecimento vinculado para ${targetEmail}: ${linkedError.message}`
-      };
-    }
-
-    if (linkedEstablishment) {
-      return {
-        data: {
-          userId: matchedUser.id,
-          email: matchedUser.email ?? targetEmail,
-          establishmentId: linkedEstablishment.id,
-          establishmentName: linkedEstablishment.name
-        }
-      };
-    }
-  }
-
   return {
     data: null,
     error: `Nenhum estabelecimento existente encontrado para ${targetEmail} (user_id: ${matchedUser.id}). Operação abortada sem criar nova loja.`
@@ -677,7 +636,7 @@ export async function seedDemoEstablishmentData(
     }
 
     // 2. Produtos e estoque
-    const productsRes = await listProductsWithInventory(establishmentId, "owner");
+    const productsRes = await listProductsWithInventory(establishmentId);
     if (productsRes.error) {
       summary.warnings.push(`Produtos (listagem): ${productsRes.error}`);
     }
@@ -757,22 +716,18 @@ export async function seedDemoEstablishmentData(
 
       if (!targetOrder) {
         const customer = customerMap.get(seed.customerName.trim().toLowerCase()) ?? null;
-        const createdOrderRes = await createOrder(
-          establishmentId,
-          {
-            code: seed.code,
-            customer_id: customer?.id ?? null,
-            customer_name: customer?.name ?? seed.customerName,
-            item_summary: buildItemSummary(seed.items),
-            delivery_date: deliveryDate,
-            delivery_time: seed.deliveryTime,
-            amount: 0,
-            notes: seed.notes,
-            address: seed.address,
-            items: resolvedItems
-          },
-          "owner"
-        );
+        const createdOrderRes = await createOrder(establishmentId, {
+          code: seed.code,
+          customer_id: customer?.id ?? null,
+          customer_name: customer?.name ?? seed.customerName,
+          item_summary: buildItemSummary(seed.items),
+          delivery_date: deliveryDate,
+          delivery_time: seed.deliveryTime,
+          amount: 0,
+          notes: seed.notes,
+          address: seed.address,
+          items: resolvedItems
+        });
 
         if (!createdOrderRes.data) {
           summary.warnings.push(
@@ -842,19 +797,14 @@ export async function seedDemoEstablishmentData(
       } else {
         for (const paySeed of seed.payments) {
           const payDateIso = `${addDaysIso(referenceDate, paySeed.dayOffset)}T12:00:00.000Z`;
-          const payRes = await createPayment(
-            establishmentId,
-            userId,
-            {
-              order_id: targetOrder.id,
-              amount: paySeed.amount,
-              payment_method: paySeed.payment_method,
-              payment_date: payDateIso,
-              status: paySeed.status,
-              notes: paySeed.notes ?? null
-            },
-            "owner"
-          );
+          const payRes = await createPayment(establishmentId, userId, {
+            order_id: targetOrder.id,
+            amount: paySeed.amount,
+            payment_method: paySeed.payment_method,
+            payment_date: payDateIso,
+            status: paySeed.status,
+            notes: paySeed.notes ?? null
+          });
           if (payRes.data) {
             summary.paymentsCreated += 1;
           } else {

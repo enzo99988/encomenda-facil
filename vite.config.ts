@@ -4,7 +4,34 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function applyLocalEnvOverrides(): void {
+  const envLocalPath = path.resolve(__dirname, '.env.local');
+  if (!fs.existsSync(envLocalPath)) {
+    return;
+  }
+  const raw = fs.readFileSync(envLocalPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    if (key !== 'VITE_SUPABASE_URL' && key !== 'VITE_SUPABASE_ANON_KEY') continue;
+    const val = trimmed
+      .slice(eqIdx + 1)
+      .trim()
+      .replace(/^(['"])(.*)\1$/, '$2')
+      .trim();
+    if (val) {
+      process.env[key] = val;
+    }
+  }
+}
+
+applyLocalEnvOverrides();
+
 export default defineConfig(() => {
+  applyLocalEnvOverrides();
   return {
     plugins: [
       react(),

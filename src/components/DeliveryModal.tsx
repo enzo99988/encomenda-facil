@@ -42,11 +42,11 @@ export function DeliveryModal({
       getLocalDateIso()
   );
   const [scheduledTime, setScheduledTime] = useState(
-    (
+    String(
       editingDelivery?.scheduled_time ??
-      initialExisting?.scheduled_time ??
-      defaultOrder?.delivery_time ??
-      "10:00"
+        initialExisting?.scheduled_time ??
+        defaultOrder?.delivery_time ??
+        "10:00"
     ).slice(0, 5)
   );
   const [address, setAddress] = useState(
@@ -89,7 +89,7 @@ export function DeliveryModal({
       }
 
       await onSaved();
-      onNotify("Entrega atualizada no Supabase.");
+      onNotify("Entrega atualizada com sucesso.");
       onClose();
     } finally {
       setBusy(false);
@@ -146,12 +146,12 @@ export function DeliveryModal({
                     const existing = deliveryByOrderId.get(id);
                     if (existing) {
                       setScheduledDate(existing.scheduled_date);
-                      setScheduledTime(existing.scheduled_time.slice(0, 5));
+                      setScheduledTime((existing.scheduled_time ?? "10:00").slice(0, 5));
                       setAddress(existing.address ?? "");
                       setStatus(existing.status);
                     } else if (chosen) {
                       setScheduledDate(chosen.delivery_date);
-                      setScheduledTime(chosen.delivery_time.slice(0, 5));
+                      setScheduledTime((chosen.delivery_time ?? "10:00").slice(0, 5));
                       setAddress("");
                       setStatus(chosen.status === "Entregue" ? "Entregue" : "Agendada");
                     }

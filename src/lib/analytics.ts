@@ -109,8 +109,8 @@ export function computeDashboardMetrics(
   const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const prevMonthPrefix = `${prevMonthDate.getFullYear()}-${String(prevMonthDate.getMonth() + 1).padStart(2, "0")}`;
 
-  const currentMonthOrders = orders.filter(o => o.delivery_date.startsWith(currentMonthPrefix));
-  const prevMonthOrders = orders.filter(o => o.delivery_date.startsWith(prevMonthPrefix));
+  const currentMonthOrders = orders.filter(o => (o.delivery_date ?? "").startsWith(currentMonthPrefix));
+  const prevMonthOrders = orders.filter(o => (o.delivery_date ?? "").startsWith(prevMonthPrefix));
 
   const monthSales = currentMonthOrders.reduce((s, o) => s + Number(o.amount), 0);
   const prevMonthSales = prevMonthOrders.reduce((s, o) => s + Number(o.amount), 0);
@@ -128,7 +128,7 @@ export function computeDashboardMetrics(
   const weekStartIso = addDaysIso(now, mondayOffset);
   const weekEndIso = addDaysIso(now, mondayOffset + 6);
   const weekOrders = orders.filter(
-    o => o.delivery_date >= weekStartIso && o.delivery_date <= weekEndIso
+    o => (o.delivery_date ?? "") >= weekStartIso && (o.delivery_date ?? "") <= weekEndIso
   );
 
   const inProductionOrders = orders.filter(o => o.status === "Em produção");
@@ -137,16 +137,19 @@ export function computeDashboardMetrics(
   ).length;
 
   const upcomingDeliveries = deliveries
-    .filter(d => d.status !== "Entregue" && d.status !== "Cancelada" && d.scheduled_date >= todayIso)
+    .filter(d => d.status !== "Entregue" && d.status !== "Cancelada" && (d.scheduled_date ?? "") >= todayIso)
     .sort((a, b) =>
-      `${a.scheduled_date} ${a.scheduled_time}`.localeCompare(`${b.scheduled_date} ${b.scheduled_time}`)
+      `${a.scheduled_date ?? ""} ${a.scheduled_time ?? "10:00"}`.localeCompare(
+        `${b.scheduled_date ?? ""} ${b.scheduled_time ?? "10:00"}`
+      )
     );
 
   const nextDelivery = upcomingDeliveries[0] ?? null;
+  const nextDeliveryTime = (nextDelivery?.scheduled_time ?? "10:00").slice(0, 5);
   const nextDeliveryNote = nextDelivery
     ? nextDelivery.scheduled_date === todayIso
-      ? `Próxima entrega hoje às ${nextDelivery.scheduled_time.slice(0, 5)}`
-      : `Próxima em ${new Date(nextDelivery.scheduled_date + "T12:00:00").toLocaleDateString("pt-BR")} às ${nextDelivery.scheduled_time.slice(0, 5)}`
+      ? `Próxima entrega hoje às ${nextDeliveryTime}`
+      : `Próxima em ${new Date(nextDelivery.scheduled_date + "T12:00:00").toLocaleDateString("pt-BR")} às ${nextDeliveryTime}`
     : "Nenhuma entrega agendada";
 
   // Gráfico de vendas

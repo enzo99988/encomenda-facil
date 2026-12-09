@@ -57,7 +57,7 @@ export function ProductionTaskModal({
   );
   const [scheduledTime, setScheduledTime] = useState(
     defaultOrder
-      ? (taskByOrderId.get(defaultOrder.id)?.scheduled_time ?? defaultOrder.delivery_time).slice(0, 5)
+      ? (taskByOrderId.get(defaultOrder.id)?.scheduled_time ?? defaultOrder.delivery_time ?? "10:00").slice(0, 5)
       : "10:00"
   );
   const [notes, setNotes] = useState(
@@ -67,9 +67,14 @@ export function ProductionTaskModal({
 
   useEffect(() => {
     if (!orderId && defaultOrder) {
+      const existing = taskByOrderId.get(defaultOrder.id);
       setOrderId(defaultOrder.id);
+      setStage(existing?.stage ?? orderStatusToProductionStage(defaultOrder.status));
+      setScheduledDate(existing?.scheduled_date ?? defaultOrder.delivery_date);
+      setScheduledTime((existing?.scheduled_time ?? defaultOrder.delivery_time ?? "10:00").slice(0, 5));
+      setNotes(existing?.notes ?? defaultOrder.notes ?? "");
     }
-  }, [defaultOrder, orderId]);
+  }, [defaultOrder, orderId, taskByOrderId]);
 
   const handleSelectOrder = (nextOrderId: string) => {
     setOrderId(nextOrderId);
@@ -78,7 +83,7 @@ export function ProductionTaskModal({
     const existing = taskByOrderId.get(nextOrderId);
     setStage(existing?.stage ?? orderStatusToProductionStage(chosen.status));
     setScheduledDate(existing?.scheduled_date ?? chosen.delivery_date);
-    setScheduledTime((existing?.scheduled_time ?? chosen.delivery_time).slice(0, 5));
+    setScheduledTime((existing?.scheduled_time ?? chosen.delivery_time ?? "10:00").slice(0, 5));
     setNotes(existing?.notes ?? chosen.notes ?? "");
   };
 
